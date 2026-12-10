@@ -1,0 +1,26 @@
+name: Ειδοποίηση νέας έκδοσης
+
+on:
+  push:
+    branches: [main]
+    paths: ['version.json']
+  workflow_dispatch:
+
+jobs:
+  notify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Περιμένουμε να δημοσιευτεί η νέα έκδοση
+        run: sleep 120
+      - name: Αποστολή ειδοποίησης
+        env:
+          NOTIFY_TOKEN: ${{ secrets.NOTIFY_TOKEN }}
+          SB_URL: ${{ vars.SUPABASE_URL || 'https://ompjpwgijhstfoafojzq.supabase.co' }}
+        run: |
+          V=$(python3 -c "import json;print(json.load(open('version.json'))['version'])")
+          echo "Έκδοση $V"
+          if [ -z "$NOTIFY_TOKEN" ]; then echo "Δεν υπάρχει NOTIFY_TOKEN — παράλειψη"; exit 0; fi
+          curl -sS -X POST "$SB_URL/functions/v1/notify" \
+            -H "Content-Type: application/json" \
+            -d "{\"action\":\"version\",\"token\":\"$NOTIFY_TOKEN\",\"version\":\"$V\"}"
