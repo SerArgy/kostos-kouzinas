@@ -1,5 +1,5 @@
 // Κόστος Κουζίνας — λειτουργία χωρίς internet
-const CACHE = 'kk-v4';
+const CACHE = 'kk-v5';
 const LOCAL = ['./', './index.html', './manifest.webmanifest', './icon-192.png', './icon-512.png', './apple-touch-icon.png'];
 const CDN = 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js';
 
@@ -26,4 +26,21 @@ self.addEventListener('fetch', e => {
     if (r.ok && (url.origin === location.origin || url.href === CDN)) { const cp = r.clone(); caches.open(CACHE).then(c => c.put(req, cp)); }
     return r;
   })));
+});
+
+// Ειδοποιήσεις push
+self.addEventListener('push', e => {
+  let d = {};
+  try { d = e.data ? e.data.json() : {}; } catch (_) { d = { body: e.data ? e.data.text() : '' }; }
+  e.waitUntil(self.registration.showNotification(d.title || 'Κόστος Κουζίνας', {
+    body: d.body || '', icon: 'icon-192.png', badge: 'icon-192.png', tag: d.tag || undefined, data: { url: d.url || './' },
+  }));
+});
+self.addEventListener('notificationclick', e => {
+  e.notification.close();
+  const url = new URL((e.notification.data && e.notification.data.url) || './', self.registration.scope).href;
+  e.waitUntil(clients.matchAll({ type: 'window', includeUncontrolled: true }).then(list => {
+    for (const c of list) if (c.url.startsWith(self.registration.scope) && 'focus' in c) return c.focus();
+    return clients.openWindow(url);
+  }));
 });

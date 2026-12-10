@@ -125,7 +125,8 @@ a{color:var(--pri)}
 const SUPABASE_URL='https://ompjpwgijhstfoafojzq.supabase.co';
 const SUPABASE_KEY='sb_publishable_9g8o0tVWIRRKCHgHSKxwuQ_NscqW_-X';
 const DB_NAME='kitchen-cost',LS_KEY='kitchen_cost_v3';
-const APP_VERSION='1.3.0';
+const APP_VERSION='1.4.0';
+const VAPID_PUBLIC='BAvdVjdFzk-dQThPmZFaRb8leoo6_107lx68LiVk1hwlLW9fkPzCxikVhR5JZbQ5rA3ZMQjDBtsLp7YHKlnRrSg';
 const VAT_FOOD=13;
 const PUNITS=[['κιλ','Κιλά'],['γρ','Γραμμάρια'],['λτ','Λίτρα'],['τεμ','Τεμάχια'],['κιβ','Κιβώτιο']];
 const unitCode=u=>{const s=String(u||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/[^a-zα-ω]/g,'');
@@ -162,7 +163,7 @@ const idb={
 };
 const emptyData=()=>({shops:[],cats:[],sups:[],expenses:[],revenue:[],recipes:[],menu:[],transfers:[],bfast:[]});
 const DATA_KEYS=['shops','cats','sups','expenses','revenue','recipes','menu','transfers','bfast'];
-const newState=()=>({v:3,...emptyData(),ui:{from:'',to:''},tour:'shop',ws:null,wsName:'',syncedWs:null,lastPull:{},lastSync:null,email:'',role:'owner'});
+const newState=()=>({v:3,...emptyData(),ui:{from:'',to:''},tour:'shop',ws:null,wsName:'',syncedWs:null,lastPull:{},lastSync:null,email:'',role:'owner',outbox:[],budgetSent:{},notif:{version:true,price:true,priceMin:10,budget:true}});
 let S=newState(),persistOK=true,useIdb=false;
 async function load(){
   let txt=null;
@@ -314,6 +315,8 @@ async function sync(){
     S.lastSync=new Date().toISOString();
     await saveNow();
     syncState='ok';syncErr='';
+    try{checkBudgets()}catch(e){}
+    setTimeout(flushOutbox,100);
   }catch(e){
     syncState=navigator.onLine===false?'offline':'error';syncErr=String(e&&(e.message||e))||'';
   }finally{
@@ -603,6 +606,7 @@ function rAdd(){
     const e=add('expenses',{id:uid(),date:inv.date,code:$('#acode').value.trim(),desc:d,qty:q,price:p,unit:$('#au').value.trim()||'τεμ',catId:inv.cat,shopId:inv.shop,supId,photo:null});
     inv.lines.push(e.id);save();
     const ch=refE&&refE.price>0?(p-refE.price)/refE.price:0;
+    if(ch>=0.05)queueNotif({type:'price',key:'price:'+e.id,pct:Math.round(ch*100),title:`📈 Ακρίβυνε: ${d}`,body:`${supName(supId)}: ${eur(refE.price)} → ${eur(p)} / ${ULABEL[unitCode(e.unit)]||e.unit} (+${pct(ch)}) · ${shopName(inv.shop)}`});
     toast(ch>=0.05?`Προστέθηκε ✓ · ⬆ ακρίβυνε +${pct(ch)}`:'Προστέθηκε ✓');
     rAdd();$('#acode').focus();
   };
@@ -715,9 +719,13 @@ function reviewInvoice(data){
         if(!on.length){toast('Δεν έχει επιλεγεί καμία γραμμή');return}
         const bad=on.find(l=>!l.desc||!(l.qty>0)||!(l.price>=0));
         if(bad){toast(`Γραμμή ${bad.i+1}: έλεγξε περιγραφή, ποσότητα και τιμή`);return}
+        const ups=on.filter(l=>l.prev&&l.prev.price>0&&l.price>=l.prev.price*1.05).map(l=>({desc:l.desc,d:(l.price-l.prev.price)/l.prev.price,from:l.prev.price,to:l.price}));
         const ids=on.map(l=>add('expenses',{id:uid(),date:rv.date,code:l.code,desc:l.desc,qty:l.qty,price:l.price,unit:l.unit||'τεμ',catId:l.catId,shopId:rv.shop,supId,photo:null}).id);
         if(S.tour==='buy')S.tour='rev';
         inv.date=rv.date;inv.sup=supId;inv.shop=rv.shop;inv.lines=ids;
+        if(ups.length){ups.sort((a,b)=>b.d-a.d);queueNotif({type:'price',key:'price:'+ids[0],pct:Math.round(ups[0].d*100),
+          title:ups.length===1?`📈 Ακρίβυνε: ${ups[0].desc}`:`📈 Ακρίβυναν ${ups.length} προϊόντα`,
+          body:ups.slice(0,4).map(u=>`${u.desc} ${eur(u.from)}→${eur(u.to)} (+${pct(u.d)})`).join(' · ')+` · ${supName(supId)}`})}
         save();closeSheet();rAdd();toast(`Καταχωρήθηκαν ${ids.length} γραμμές ✓`);
       };
     });
@@ -761,7 +769,7 @@ function rRev(){
 
 /* ================= Άλλα ================= */
 function rMore(){
-  const subs={acct:rAcct,shops:rShops,shopedit:rShopEdit,cats:rCats,sup:rSup,supd:rSupD,data:rData,recipes:rRecipes,recipe:rRecipe,prices:rPrices,bf:rBf,tr:rTr};
+  const subs={acct:rAcct,shops:rShops,shopedit:rShopEdit,cats:rCats,sup:rSup,supd:rSupD,data:rData,recipes:rRecipes,recipe:rRecipe,prices:rPrices,bf:rBf,tr:rTr,notif:rNotif};
   if(subs[sub])return subs[sub]();
   header('Άλλα');
   V().innerHTML=`<div class="card menu">
@@ -772,6 +780,7 @@ function rMore(){
   <div class="item" data-go="shops"><span>🏪 Μαγαζιά</span><span>${shops().length} ›</span></div>
   <div class="item" data-go="cats"><span>🏷️ Κατηγορίες</span><span>${cats().length} ›</span></div>
   <div class="item" data-go="sup"><span>🚚 Προμηθευτές</span><span>${sups().length} ›</span></div>
+  <div class="item" data-go="notif"><span>🔔 Ειδοποιήσεις</span><span>›</span></div>
   <div class="item" data-go="data"><span>💾 Δεδομένα & αντίγραφα</span><span>›</span></div>
   <div class="item" id="tourbtn"><span>🧭 Δείξε μου ξανά τον οδηγό</span><span>›</span></div>
   <div class="item" id="updbtn"><span>🔄 Έλεγχος για ενημέρωση</span><span class="d">έκδοση ${APP_VERSION} ›</span></div></div>
@@ -1410,6 +1419,107 @@ function rTr(){
       twoTap(g('#emd'),'Πάτα ξανά',()=>{del('menu',m);save();closeSheet();rTr();toast('Διαγράφηκε')});
     });
   });
+}
+
+/* ================= Ειδοποιήσεις push ================= */
+const b64u=s=>{const b=atob((s+'='.repeat((4-s.length%4)%4)).replace(/-/g,'+').replace(/_/g,'/'));return Uint8Array.from(b,c=>c.charCodeAt(0))};
+const pushOK=()=>'serviceWorker' in navigator&&'PushManager' in window&&'Notification' in window;
+const isIOS=/iP(hone|ad|od)/.test(navigator.userAgent)||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1);
+const standalone=()=>matchMedia('(display-mode: standalone)').matches||navigator.standalone===true;
+async function swReg(){try{return await navigator.serviceWorker.getRegistration()}catch(e){return null}}
+async function mySub(){const r=await swReg();try{return r?await r.pushManager.getSubscription():null}catch(e){return null}}
+async function hashId(s){const d=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(s));return[...new Uint8Array(d)].map(x=>x.toString(16).padStart(2,'0')).join('').slice(0,40)}
+async function saveSub(sub){
+  const j=sub.toJSON(),id=await hashId(j.endpoint);
+  const{error}=await sb.from('push_subs').upsert({id,workspace_id:S.ws,user_id:session.user.id,endpoint:j.endpoint,p256dh:j.keys.p256dh,auth:j.keys.auth,prefs:S.notif,updated_at:new Date().toISOString()});
+  return error;
+}
+function queueNotif(n){if(!session||!S.ws)return;S.outbox=S.outbox||[];S.outbox.push(n);saveNow();setTimeout(flushOutbox,300)}
+let flushing=false;
+async function flushOutbox(){
+  if(flushing||!sb||!session||!S.ws||!(S.outbox&&S.outbox.length)||navigator.onLine===false)return;
+  flushing=true;
+  try{
+    const sub=await mySub(),exclude=sub?sub.endpoint:null;
+    while(S.outbox.length){
+      const n=S.outbox[0];
+      const{error}=await sb.functions.invoke('notify',{body:{action:'send',ws:S.ws,exclude,...n}});
+      if(error){const st=error.context&&error.context.status;if(st>=400&&st<500&&st!==429){S.outbox.shift();continue}break}
+      S.outbox.shift();
+    }
+  }catch(e){}finally{flushing=false;saveNow()}
+}
+function checkBudgets(){
+  if(!session||!S.ws)return;
+  const m=today().slice(0,7);S.budgetSent=S.budgetSent||{};
+  for(const s of shops()){
+    if(S.notif&&S.notif.budget===false)break;
+    const spent=exps().filter(e=>e.shopId===s.id&&e.date.startsWith(m)&&s.costCats.includes(e.catId)).reduce((a,e)=>a+val(e),0);
+    let budget=0;
+    if(s.targetMode==='eur')budget=+s.budgetEur||0;
+    else{
+      const rv=revs().filter(r=>r.shopId===s.id&&r.date.startsWith(m)&&r.amount>0);
+      if(new Set(rv.map(r=>r.date)).size<5)continue;
+      let rev=rv.reduce((a,r)=>a+r.amount,0);
+      if(s.type==='hotel'&&s.trRevenue)rev+=live(S.transfers).filter(x=>x.shopId===s.id&&x.date.startsWith(m)).reduce((a,x)=>a+net(x.qty*x.price),0);
+      budget=rev*(+s.target||0)/100;
+    }
+    if(!(budget>0))continue;
+    const r=spent/budget;
+    for(const th of[100,90]){
+      if(r*100<th)continue;
+      const key=`budget:${s.id}:${m}:${th}`;
+      if(!S.budgetSent[key]){
+        S.budgetSent[key]=1;if(th===100)S.budgetSent[`budget:${s.id}:${m}:90`]=1;
+        queueNotif({type:'budget',key,title:th===100?`🔴 ${s.name}: ξεπεράστηκε το μπάτζετ του μήνα`:`🟠 ${s.name}: μπάτζετ μήνα στο ${Math.round(r*100)}%`,
+          body:`Αγορές ${eur(spent)} από ${eur(budget)}${s.targetMode==='pct'?` (στόχος ${num(s.target,1)}% των εσόδων του μήνα)`:''}.`});
+      }
+      break;
+    }
+  }
+}
+async function rNotif(){
+  header('🔔 Ειδοποιήσεις');
+  const box=html=>{V().innerHTML=backBtn()+html;bindBack()};
+  if(!sb)return box('<div class="card d">Οι ειδοποιήσεις δουλεύουν μόνο στην κανονική εφαρμογή, όχι σε αυτή την προεπισκόπηση.</div>');
+  if(!pushOK()||(isIOS&&!standalone()))return box(`<div class="card"><h2>Πρώτα στην αρχική οθόνη</h2><p class="d">${isIOS?'Στο iPhone/iPad οι ειδοποιήσεις δουλεύουν μόνο όταν η εφαρμογή είναι εγκατεστημένη: στο Safari πάτα <b>Κοινοποίηση → Προσθήκη στην οθόνη Αφετηρίας</b>, άνοιξέ την από το εικονίδιο και έλα ξανά εδώ. Χρειάζεται iOS 16.4 ή νεότερο.':'Αυτός ο browser δεν υποστηρίζει ειδοποιήσεις. Δοκίμασε Chrome και εγκατάσταση στην αρχική οθόνη.'}</p></div>`);
+  if(!session){box(`<div class="card"><p class="d">Για ειδοποιήσεις χρειάζεται σύνδεση λογαριασμού.</p><button class="btn" id="nlog">👤 Σύνδεση</button></div>`);$('#nlog').onclick=()=>setTab('more','acct');return}
+  const reg=await swReg();
+  if(!reg)return box('<div class="card d">Άνοιξε την εφαρμογή από τη διεύθυνση του GitHub (serargy.github.io) για να ενεργοποιηθούν οι ειδοποιήσεις.</div>');
+  const sub=await mySub(),perm=Notification.permission,n=S.notif;
+  if(tab!=='more'||sub===undefined)return;
+  box(`<div class="card"><h3>Αυτή η συσκευή</h3>
+  <div style="font-size:17px;margin-bottom:6px">${sub?'✅ Οι ειδοποιήσεις είναι <b>ενεργές</b>':perm==='denied'?'⛔ Οι ειδοποιήσεις είναι <b>μπλοκαρισμένες</b>':'❌ Οι ειδοποιήσεις είναι <b>ανενεργές</b>'}</div>
+  ${perm==='denied'?`<div class="d">Τις έχεις απορρίψει. Άνοιξέ τες από τις ρυθμίσεις του κινητού: ${isIOS?'Ρυθμίσεις → Γνωστοποιήσεις → Κόστος':'Ρυθμίσεις → Εφαρμογές → Κόστος (ή Chrome) → Ειδοποιήσεις'}.</div>`
+   :sub?`<button class="btn sec" id="ntest">🔔 Στείλε μου δοκιμαστική</button><button class="btn danger" id="noff">Απενεργοποίηση σε αυτή τη συσκευή</button>`
+   :`<button class="btn" id="non">🔔 Ενεργοποίηση ειδοποιήσεων</button>`}</div>
+  <div class="card"><h3>Τι να μου στέλνει</h3>
+  <label class="chk"><input type="checkbox" data-n="version" ${n.version!==false?'checked':''}> 🎉 Νέα έκδοση της εφαρμογής</label>
+  <label class="chk"><input type="checkbox" data-n="price" ${n.price!==false?'checked':''}> 📈 Αύξηση τιμής προϊόντος</label>
+  <div class="row2" style="grid-template-columns:auto 1fr;align-items:center;margin:6px 0 0 32px"><span class="d">όταν ακριβαίνει πάνω από</span><select id="npm">${[5,10,15,20,30].map(v=>`<option value="${v}" ${+n.priceMin===v?'selected':''}>${v}%</option>`).join('')}</select></div>
+  <label class="chk"><input type="checkbox" data-n="budget" ${n.budget!==false?'checked':''}> 🟠 Μπάτζετ μήνα στο 90% και 🔴 όταν ξεπεραστεί</label>
+  <div class="d" style="margin-top:10px">Μπάτζετ μήνα = για στόχο σε %: έσοδα του τρέχοντος μήνα × στόχος (μετράει από την 5η ημέρα με τζίρο)· για σταθερό μπάτζετ €: το ποσό του μαγαζιού. Μετράνε οι κατηγορίες κόστους του κάθε μαγαζιού.<br>Οι ειδοποιήσεις για τιμές έρχονται στα υπόλοιπα μέλη της ομάδας και στις άλλες συσκευές σου — όχι στη συσκευή που πέρασε το τιμολόγιο.</div></div>`);
+  const store=async()=>{saveNow();const s=await mySub();if(s){const e=await saveSub(s);if(e)toast('Δεν αποθηκεύτηκε στο cloud');else toast('Αποθηκεύτηκε ✓')}};
+  V().querySelectorAll('[data-n]').forEach(c=>c.onchange=()=>{S.notif[c.dataset.n]=c.checked;store()});
+  $('#npm').onchange=e=>{S.notif.priceMin=+e.target.value;store()};
+  const on=$('#non');if(on)on.onclick=async()=>{
+    try{
+      const p=await Notification.requestPermission();
+      if(p!=='granted'){toast('Δεν δόθηκε άδεια για ειδοποιήσεις');rNotif();return}
+      const r=await navigator.serviceWorker.ready;
+      const s=await r.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:b64u(VAPID_PUBLIC)});
+      const e=await saveSub(s);
+      if(e){toast(isMissing(e)?'Τρέξε πρώτα το supabase_vima9.sql στο Supabase':'Σφάλμα: '+e.message);return}
+      toast('Οι ειδοποιήσεις ενεργοποιήθηκαν ✓');rNotif();
+    }catch(e){toast('Δεν ενεργοποιήθηκαν: '+(e.message||e))}
+  };
+  const off=$('#noff');if(off)off.onclick=async()=>{const s=await mySub();if(s){const id=await hashId(s.endpoint);await s.unsubscribe().catch(()=>{});await sb.from('push_subs').delete().eq('id',id)}toast('Απενεργοποιήθηκαν');rNotif()};
+  const tst=$('#ntest');if(tst)tst.onclick=async()=>{
+    toast('Αποστολή…');
+    const{data,error}=await sb.functions.invoke('notify',{body:{action:'send',ws:S.ws,type:'test',title:'🔔 Δοκιμή',body:'Οι ειδοποιήσεις δουλεύουν! 👨‍🍳'}});
+    if(error){toast('Απέτυχε: '+await fnError(error));return}
+    toast(data&&data.sent?'Στάλθηκε ✓ — κοίτα τις ειδοποιήσεις':'Δεν βρέθηκε συσκευή — ξαναενεργοποίησέ τες');
+  };
 }
 
 /* ================= οδηγός (συννεφάκια) ================= */
