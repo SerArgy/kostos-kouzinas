@@ -125,8 +125,14 @@ a{color:var(--pri)}
 const SUPABASE_URL='https://ompjpwgijhstfoafojzq.supabase.co';
 const SUPABASE_KEY='sb_publishable_9g8o0tVWIRRKCHgHSKxwuQ_NscqW_-X';
 const DB_NAME='kitchen-cost',LS_KEY='kitchen_cost_v3';
-const APP_VERSION='1.2.1';
+const APP_VERSION='1.3.0';
 const VAT_FOOD=13;
+const PUNITS=[['κιλ','Κιλά'],['γρ','Γραμμάρια'],['λτ','Λίτρα'],['τεμ','Τεμάχια'],['κιβ','Κιβώτιο']];
+const unitCode=u=>{const s=String(u||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/[^a-zα-ω]/g,'');
+  if(!s)return'τεμ';if(/^(κιλ|κγ|kg|ζυγ|κια|kil)/.test(s))return'κιλ';if(/^(γρ|gr|g$|γραμ)/.test(s))return'γρ';if(/^(λτ|λιτ|lt|l$|ltr|lit)/.test(s))return'λτ';
+  if(/^(ml|μλ)/.test(s))return'ml';if(/^(τεμ|τμχ|tem|pcs|pc$|τεμαχ)/.test(s))return'τεμ';if(/^(κιβ|kib|κουτ|box|κβ$)/.test(s))return'κιβ';return String(u).trim()};
+function unitSelect(attrs,cur){const c=unitCode(cur),opts=PUNITS.some(x=>x[0]===c)?PUNITS:[...PUNITS,[c,c]];return`<select ${attrs}>${opts.map(([v,l])=>`<option value="${esc(v)}" ${v===c?'selected':''}>${esc(l)}</option>`).join('')}</select>`}
+function setUnit(sel,u){const c=unitCode(u);if(![...sel.options].some(o=>o.value===c))sel.add(new Option(c,c));sel.value=c}
 
 /* ================= βοηθητικά ================= */
 const $=s=>document.querySelector(s);
@@ -503,7 +509,7 @@ function editExpense(id){
   openSheet(`<h2>Επεξεργασία αγοράς</h2>
   <div class="row2" style="grid-template-columns:.9fr 2fr"><div><label>Κωδικός</label><input id="ec" value="${esc(e.code)}"></div><div><label>Περιγραφή</label><input id="ed" value="${esc(e.desc)}"></div></div>
   <label>Ημερομηνία</label><input type="date" id="edt" value="${e.date}">
-  <div class="row3"><div><label>Ποσότητα</label><input id="eq" inputmode="decimal" value="${inNum(e.qty,3)}"></div><div><label>Μονάδα</label><input id="eu" value="${esc(e.unit)}"></div><div><label>Τιμή μον. €</label><input id="ep" inputmode="decimal" value="${inNum(e.price,4)}"></div></div>
+  <div class="row3"><div><label>Ποσότητα</label><input id="eq" inputmode="decimal" value="${inNum(e.qty,3)}"></div><div><label>Μονάδα</label>${unitSelect('id="eu"',e.unit)}</div><div><label>Τιμή μον. €</label><input id="ep" inputmode="decimal" value="${inNum(e.price,4)}"></div></div>
   <label>Προμηθευτής</label><select id="es">${sups().map(s=>`<option value="${esc(s.id)}" ${s.id===e.supId?'selected':''}>${esc(s.name)}</option>`).join('')}</select>
   <label>Μαγαζί</label>${seg('esh',shopIds(),shop,shopNames())}
   <label>Κατηγορία</label>${seg('eca',cats().map(c=>c.id),cat,cats().map(c=>c.name))}
@@ -547,7 +553,7 @@ function rAdd(){
   <div class="row2" style="grid-template-columns:.9fr 2fr"><div><label>Κωδικός</label><input id="acode" placeholder="π.χ. 1024" autocomplete="off" autocapitalize="characters"></div>
   <div><label>Περιγραφή</label><input id="ap" list="pl" placeholder="Γράψε για αναζήτηση…" autocomplete="off"></div></div><datalist id="pl"></datalist>
   <div class="hint" id="ahint"></div>
-  <div class="row3"><div><label>Ποσότητα</label><input id="aq" inputmode="decimal" placeholder="0"></div><div><label>Μονάδα</label><input id="au" value="κιλ"></div><div><label>Τιμή μον. €</label><input id="apr" inputmode="decimal" placeholder="0,00"></div></div>
+  <div class="row3"><div><label>Ποσότητα</label><input id="aq" inputmode="decimal" placeholder="0"></div><div><label>Μονάδα</label>${unitSelect('id="au"','κιλ')}</div><div><label>Τιμή μον. €</label><input id="apr" inputmode="decimal" placeholder="0,00"></div></div>
   <label>Κατηγορία</label>${seg('acat',cats().map(c=>c.id),inv.cat,cats().map(c=>c.name))}
   <div class="total">Αξία: <b id="aval">${eur(0)}</b></div>
   <button class="btn" id="aadd">Προσθήκη γραμμής</button></div>
@@ -568,7 +574,7 @@ function rAdd(){
   const fillFrom=(e,fromCode)=>{
     refE=e;
     if(fromCode)$('#ap').value=e.desc;else if(e.code)$('#acode').value=e.code;
-    $('#au').value=e.unit;$('#apr').value=inNum(e.price,4);
+    setUnit($('#au'),e.unit);$('#apr').value=inNum(e.price,4);
     if(cats().some(c=>c.id===e.catId)){inv.cat=e.catId;V().querySelectorAll('[data-seg="acat"] button').forEach(b=>b.classList.toggle('on',b.dataset.v===e.catId))}
     priceHint();upd();$('#aq').focus();
   };
@@ -666,7 +672,7 @@ function reviewInvoice(data){
       const hit=(code&&byCode.get(code.toLowerCase()))||byDesc.get(norm(desc));
       let qty=n2(l.qty),price=n2(l.price);const total=n2(l.total);
       if(!(price>=0)&&total>=0&&qty>0)price=total/qty;
-      return{on:!!desc,code,desc:hit&&!desc?hit.desc:desc,qty:qty>0?qty:'',unit:String(l.unit||(hit&&hit.unit)||'τεμ'),price:price>=0?Math.round(price*10000)/10000:'',
+      return{on:!!desc,code,desc:hit&&!desc?hit.desc:desc,qty:qty>0?qty:'',unit:unitCode(l.unit||(hit&&hit.unit)||'τεμ'),price:price>=0?Math.round(price*10000)/10000:'',
         catId:hit&&cats().some(c=>c.id===hit.catId)?hit.catId:inv.cat,known:!!hit,prev:hit||null};
     })};
   const netTotal=n2(data.net_total);
@@ -682,7 +688,7 @@ function reviewInvoice(data){
     ${rv.lines.map((l,i)=>`<div class="rl ${l.on?'':'off'}" data-i="${i}">
       <div class="rlh"><label class="chk" style="margin:0"><input type="checkbox" data-on ${l.on?'checked':''}> Γραμμή ${i+1}${l.prev&&l.price>0?' · '+(deltaHtml((l.price-l.prev.price)/l.prev.price)||'<span class="d">ίδια τιμή</span>')+` <span class="d">(πριν ${eur(l.prev.price)})</span>`:(l.known?' · <span class="d">γνωστό προϊόν</span>':'')}</label><b data-tot>${eur((n2(l.qty)||0)*(n2(l.price)||0))}</b></div>
       <div class="row2" style="grid-template-columns:.8fr 2fr;margin-top:6px"><input data-f="code" value="${esc(l.code)}" placeholder="Κωδικός"><input data-f="desc" value="${esc(l.desc)}" placeholder="Περιγραφή"></div>
-      <div class="row3" style="margin-top:6px"><input data-f="qty" inputmode="decimal" value="${inNum(l.qty,3)}" placeholder="Ποσ."><input data-f="unit" value="${esc(l.unit)}" placeholder="Μον."><input data-f="price" inputmode="decimal" value="${inNum(l.price,4)}" placeholder="Τιμή €"></div>
+      <div class="row3" style="margin-top:6px"><input data-f="qty" inputmode="decimal" value="${inNum(l.qty,3)}" placeholder="Ποσ.">${unitSelect('data-f="unit"',l.unit)}<input data-f="price" inputmode="decimal" value="${inNum(l.price,4)}" placeholder="Τιμή €"></div>
       <select data-f="catId" style="margin-top:6px">${cats().map(c=>`<option value="${esc(c.id)}" ${c.id===l.catId?'selected':''}>${esc(c.name)}</option>`).join('')}</select>
     </div>`).join('')}
     <div class="total">Σύνολο γραμμών: <b id="rvsum">${eur(sum)}</b><div class="d" id="rvchk">${chk(sum)}</div></div>
@@ -1121,27 +1127,36 @@ function rPrices(){
 }
 
 /* ================= Συνταγές & food cost ================= */
-const baseUnit=u=>{const s=norm(u);if(/^(κιλ|κγ|kg|ζυγ|κια)/.test(s))return'κιλ';if(/^(λτ|λιτ|lt|l$|ltr)/.test(s))return'λτ';return String(u||'τεμ').trim()||'τεμ'};
-const ingUnits=b=>b==='κιλ'?['γρ','κιλ']:b==='λτ'?['ml','λτ']:[b];
-const toBase=(q,u)=>u==='γρ'||u==='ml'?q/1000:q;
-function findPurchase(code,desc){
-  let best=null;const c=String(code||'').trim().toLowerCase(),n=norm(desc);
-  for(const e of exps()){
-    const hit=(c&&String(e.code||'').trim().toLowerCase()===c)||(!c&&n&&norm(e.desc)===n);
-    if(hit&&(!best||e.date>best.date))best=e;
-  }
-  if(!best&&c&&n)for(const e of exps())if(norm(e.desc)===n&&(!best||e.date>best.date))best=e;
-  return best;
+const baseUnit=unitCode;
+const FAM={'κιλ':['m',1000],'γρ':['m',1],'λτ':['v',1000],'ml':['v',1]};
+const ingUnits=b=>FAM[b]?(FAM[b][0]==='m'?['γρ','κιλ']:['ml','λτ']):[b];
+const toBase=(q,u,b)=>FAM[u]&&FAM[b]&&FAM[u][0]===FAM[b][0]?q*FAM[u][1]/FAM[b][1]:q;
+const defIngUnit=b=>FAM[b]?(FAM[b][0]==='m'?'γρ':'ml'):b;
+const ULABEL={'κιλ':'κιλ','γρ':'γρ','λτ':'λτ','ml':'ml','τεμ':'τεμ','κιβ':'κιβώτιο'};
+function findPurchase(code,desc,supId){
+  const c=String(code||'').trim().toLowerCase(),n=norm(desc);
+  const hits=exps().filter(e=>c?String(e.code||'').trim().toLowerCase()===c:(n&&norm(e.desc)===n));
+  if(!hits.length&&c&&n)exps().forEach(e=>{if(norm(e.desc)===n)hits.push(e)});
+  const pick=a=>a.reduce((b,e)=>!b||e.date>b.date?e:b,null);
+  return(supId&&pick(hits.filter(e=>e.supId===supId)))||pick(hits);
+}
+function supProducts(supId){
+  const m=new Map();
+  for(const e of exps()){if(supId&&e.supId!==supId)continue;const k=pkey(e),o=m.get(k);if(!o||e.date>o.date)m.set(k,e)}
+  return[...m.values()].sort((a,b)=>a.desc.localeCompare(b.desc,'el'));
 }
 function ingCost(g){
-  const e=findPurchase(g.code,g.desc);
-  let price=NaN,base=g.base||'κιλ',src=null;
+  const man=g.supId==='__man';
+  const e=man?null:findPurchase(g.code,g.desc,g.supId||null);
+  let price=NaN,base=unitCode(g.base||'κιλ'),src=null;
   if(e){price=e.price;base=baseUnit(e.unit);src=e}
   else if(+g.manual>0){price=+g.manual}
-  const units=ingUnits(base),unit=units.includes(g.unit)?g.unit:units[0];
+  const buyBase=base,canPack=base==='κιβ'||base==='τεμ';
+  if(canPack&&+g.pack>0){price=price/(+g.pack);base=unitCode(g.packUnit||'κιλ')}
+  const units=ingUnits(base),unit=units.includes(g.unit)?g.unit:defIngUnit(base);
   const y=(+g.yield||100)/100;
-  const cost=isFinite(price)?toBase(+g.qty||0,unit)*price/(y>0?y:1):NaN;
-  return{price,base,unit,units,src,cost};
+  const cost=isFinite(price)?toBase(+g.qty||0,unit,base)*price/(y>0?y:1):NaN;
+  return{price,base,unit,units,src,cost,man,buyBase,canPack};
 }
 function recipeCalc(r){
   const lines=(r.ings||[]).map(ingCost);
@@ -1190,7 +1205,7 @@ function openRecipe(id){
   const r=id?S.recipes.find(x=>x.id===id):null;
   const defFc=()=>{const s=shops()[0];return s&&s.targetMode==='pct'&&s.target>0?s.target:30};
   rd=r?JSON.parse(JSON.stringify({name:r.name,shopId:r.shopId||'',cat:r.cat||'',portions:r.portions||1,ings:r.ings||[],targetFc:r.targetFc||30,vat:isFinite(+r.vat)?r.vat:VAT_FOOD,menuPrice:r.menuPrice,notes:r.notes||''}))
-    :{name:'',shopId:'',cat:'',portions:1,ings:[{id:uid(),code:'',desc:'',qty:'',unit:'',yield:100,manual:''}],targetFc:defFc(),vat:VAT_FOOD,menuPrice:null,notes:''};
+    :{name:'',shopId:'',cat:'',portions:1,ings:[{id:uid(),supId:'',code:'',desc:'',qty:'',unit:'',yield:100,manual:''}],targetFc:defFc(),vat:VAT_FOOD,menuPrice:null,notes:''};
   setTab('more','recipe');
 }
 function pullRecipe(){
@@ -1199,7 +1214,7 @@ function pullRecipe(){
     rd.portions=parseNum(g('rp'))||1;rd.targetFc=parseNum(g('rf'))||30;rd.vat=parseNum(g('rv'));if(!isFinite(rd.vat))rd.vat=VAT_FOOD;
     const mp=parseNum(g('rm'));rd.menuPrice=mp>0?mp:null}
   V().querySelectorAll('.ing').forEach(el=>{const x=rd.ings.find(i=>i.id===el.dataset.ing);if(!x)return;
-    el.querySelectorAll('[data-g]').forEach(inp=>{const f=inp.dataset.g;x[f]=['qty','yield','manual'].includes(f)?(inp.value.trim()===''?'':parseNum(inp.value)):inp.value.trim()})});
+    el.querySelectorAll('[data-g]').forEach(inp=>{const f=inp.dataset.g;if(f==='pick')return;x[f]=['qty','yield','manual','pack'].includes(f)?(inp.value.trim()===''?'':parseNum(inp.value)):inp.value.trim()})});
 }
 function rRecipe(){
   if(!rd)return setTab('more','recipes');
@@ -1213,15 +1228,30 @@ function rRecipe(){
   <div><label>Μερίδες που βγάζει</label><input id="rp" inputmode="decimal" value="${inNum(rd.portions,2)}" ${dis}></div></div>
   ${shops().length>1?`<label>Μαγαζί</label><select id="rs" ${dis}><option value="">Όλα τα μαγαζιά</option>${shops().map(s=>`<option value="${esc(s.id)}" ${s.id===rd.shopId?'selected':''}>${esc(s.name)}</option>`).join('')}</select>`:`<input type="hidden" id="rs" value="${esc(rd.shopId)}">`}
   </div>
-  <div class="card"><h3>Υλικά</h3><datalist id="rpl">${[...cat.values()].sort((a,b)=>a.desc.localeCompare(b.desc,'el')).map(c=>`<option value="${esc(c.desc)}">`).join('')}</datalist>
-  ${rd.ings.map((g,i)=>{const c=ingCost(g);return`<div class="rl ing" data-ing="${esc(g.id)}">
-    <div class="rlh"><b>${i+1}.</b><b data-cost>${isFinite(c.cost)?eur(c.cost):'–'}</b></div>
-    <div class="row2" style="grid-template-columns:.8fr 2fr;margin-top:6px"><input data-g="code" value="${esc(g.code)}" placeholder="Κωδικός" ${dis}><input data-g="desc" list="rpl" value="${esc(g.desc)}" placeholder="Υλικό (από τις αγορές σου)" ${dis}></div>
-    <div class="row3" style="margin-top:6px;grid-template-columns:1fr .9fr .9fr"><input data-g="qty" inputmode="decimal" value="${inNum(g.qty,3)}" placeholder="Ποσότητα" ${dis}>
-    <select data-g="unit" ${dis}>${c.units.map(u=>`<option ${u===c.unit?'selected':''}>${esc(u)}</option>`).join('')}</select>
-    <input data-g="yield" inputmode="decimal" value="${inNum(g.yield===''?100:g.yield,1)}" placeholder="Απόδ. %" title="Απόδοση %" ${dis}></div>
-    <div class="d" style="margin-top:4px" data-info>${c.src?`Τελευταία αγορά: ${eur(c.price)} / ${esc(c.base)} · ${esc(supName(c.src.supId))} · ${dmy(c.src.date)} · απόδοση ${inNum(g.yield===''?100:g.yield,1)}%`:(g.desc?'Δεν βρέθηκε σε αγορές — βάλε τιμή χειροκίνητα:':'')}</div>
-    ${!c.src&&g.desc?`<div class="row2" style="grid-template-columns:1fr auto;margin-top:4px"><input data-g="manual" inputmode="decimal" value="${inNum(g.manual,4)}" placeholder="Τιμή €" ${dis}><select data-g="base" ${dis}>${['κιλ','λτ','τεμ'].map(u=>`<option ${u===(g.base||'κιλ')?'selected':''}>${u}</option>`).join('')}</select></div>`:''}
+  <div class="card"><h3>Υλικά</h3>
+  ${rd.ings.map((g,i)=>{
+    if(g.supId===undefined)g.supId=(g.desc&&!findPurchase(g.code,g.desc))?'__man':'';
+    const c=ingCost(g),man=g.supId==='__man',prods=man?[]:supProducts(g.supId||null);
+    const curKey=g.code?'c:'+String(g.code).trim().toLowerCase():(g.desc?'d:'+norm(g.desc):'');
+    const hasCur=!curKey||prods.some(e=>pkey(e)===curKey);
+    return`<div class="rl ing" data-ing="${esc(g.id)}">
+    <div class="rlh"><b>${i+1}. ${esc(g.desc||'')}</b><b data-cost>${isFinite(c.cost)?eur(c.cost):'–'}</b></div>
+    <label style="margin-top:6px">Προμηθευτής</label>
+    <select data-g="supId" ${dis}><option value="">Όλοι οι προμηθευτές</option>${sups().map(s=>`<option value="${esc(s.id)}" ${s.id===g.supId?'selected':''}>${esc(s.name)}</option>`).join('')}<option value="__man" ${man?'selected':''}>✏️ Υλικό χωρίς αγορά (χειροκίνητη τιμή)</option></select>
+    ${man?`<label>Όνομα υλικού</label><input data-g="desc" value="${esc(g.desc)}" placeholder="π.χ. Αλάτι" ${dis}>
+      <div class="row2" style="grid-template-columns:1fr 1fr;margin-top:6px"><div><label>Τιμή €</label><input data-g="manual" inputmode="decimal" value="${inNum(g.manual,4)}" placeholder="0,00" ${dis}></div>
+      <div><label>ανά</label><select data-g="base" ${dis}>${['κιλ','λτ','τεμ','κιβ'].map(u=>`<option value="${u}" ${u===unitCode(g.base||'κιλ')?'selected':''}>${ULABEL[u]}</option>`).join('')}</select></div></div>`
+    :`<label>Υλικό ${g.supId?'από '+esc(supName(g.supId)):''}</label><select data-g="pick" ${dis}><option value="">— Διάλεξε υλικό (${prods.length}) —</option>
+      ${hasCur?'':`<option value="${esc(curKey)}" selected>${esc(g.desc||g.code)}</option>`}
+      ${prods.map(e=>`<option value="${esc(pkey(e))}" ${pkey(e)===curKey?'selected':''}>${e.code?esc(e.code)+' · ':''}${esc(e.desc)} — ${eur(e.price)}/${esc(ULABEL[unitCode(e.unit)]||e.unit)}</option>`).join('')}</select>`}
+    ${c.canPack?`<div class="row2" style="grid-template-columns:auto 1fr 1fr;align-items:end;margin-top:6px"><div class="d" style="padding-bottom:12px">1 ${esc(ULABEL[c.buyBase])} =</div>
+      <div><label>περιέχει</label><input data-g="pack" inputmode="decimal" value="${inNum(g.pack,3)}" placeholder="π.χ. 8" ${dis}></div>
+      <div><label>&nbsp;</label><select data-g="packUnit" ${dis}>${['κιλ','γρ','λτ','ml','τεμ'].map(u=>`<option value="${u}" ${u===unitCode(g.packUnit||'κιλ')?'selected':''}>${ULABEL[u]}</option>`).join('')}</select></div></div>
+      <div class="d">Προαιρετικό: συμπλήρωσέ το για να βάζεις την ποσότητα σε γρ/ml.</div>`:''}
+    <div class="row3" style="margin-top:6px;grid-template-columns:1fr .9fr .9fr"><div><label>Ποσότητα</label><input data-g="qty" inputmode="decimal" value="${inNum(g.qty,3)}" placeholder="0" ${dis}></div>
+    <div><label>Μονάδα</label><select data-g="unit" ${dis}>${c.units.map(u=>`<option value="${esc(u)}" ${u===c.unit?'selected':''}>${esc(ULABEL[u]||u)}</option>`).join('')}</select></div>
+    <div><label>Απόδοση %</label><input data-g="yield" inputmode="decimal" value="${inNum(g.yield===''?100:g.yield,1)}" ${dis}></div></div>
+    <div class="d" style="margin-top:4px">${c.src?`Τελευταία αγορά: ${eur(c.src.price)} / ${esc(ULABEL[c.buyBase]||c.buyBase)}${+g.pack>0&&c.canPack?` (= ${eur(c.price)} / ${esc(ULABEL[c.base])})`:''} · ${esc(supName(c.src.supId))} · ${dmy(c.src.date)}`:(man?'Χειροκίνητη τιμή':'')}</div>
     ${ro?'':`<button class="btn danger" data-rm="${esc(g.id)}" style="margin-top:8px;padding:8px">Αφαίρεση υλικού</button>`}
   </div>`}).join('')}
   ${ro?'':'<button class="btn sec" id="ring">➕ Υλικό</button>'}
@@ -1247,14 +1277,23 @@ function rRecipe(){
   $('#rbk').onclick=()=>{rd=null;setTab('more','recipes')};
   if(ro)return;
   V().querySelectorAll('input,select,textarea').forEach(el=>el.addEventListener('input',()=>{pullRecipe();results()}));
-  V().querySelectorAll('.ing [data-g="desc"],.ing [data-g="code"],.ing [data-g="unit"],.ing [data-g="base"]').forEach(el=>el.addEventListener('change',()=>{
+  V().querySelectorAll('.ing [data-g="supId"],.ing [data-g="pick"],.ing [data-g="unit"],.ing [data-g="base"],.ing [data-g="desc"],.ing [data-g="pack"],.ing [data-g="packUnit"]').forEach(el=>el.addEventListener('change',()=>{
     pullRecipe();
-    const x=rd.ings.find(i=>i.id===el.closest('.ing').dataset.ing);
-    if(el.dataset.g==='desc'||el.dataset.g==='code'){const e=findPurchase(el.dataset.g==='code'?x.code:'',x.desc);if(e){if(!x.code&&e.code)x.code=e.code;if(el.dataset.g==='code')x.desc=e.desc;const b=baseUnit(e.unit);if(!ingUnits(b).includes(x.unit))x.unit=ingUnits(b)[0]}}
+    const x=rd.ings.find(i=>i.id===el.closest('.ing').dataset.ing),f=el.dataset.g;
+    if(f==='pick'){
+      const e=supProducts(x.supId||null).find(p=>pkey(p)===el.value);
+      if(e){x.code=e.code||'';x.desc=e.desc;x.unit=defIngUnit(baseUnit(e.unit))}else if(!el.value){x.code='';x.desc=''}
+    }
+    if(f==='supId'){
+      if(x.supId==='__man'){x.code=''}
+      else if(x.desc&&!supProducts(x.supId||null).some(p=>p.desc===x.desc)){x.code='';x.desc=''}
+    }
+    if(f==='base'){x.unit=defIngUnit(unitCode(x.base))}
+    if(f==='pack'||f==='packUnit'){x.unit=+x.pack>0?defIngUnit(unitCode(x.packUnit||'κιλ')):''}
     const y=window.scrollY;rRecipe();window.scrollTo(0,y);
   }));
   V().querySelectorAll('[data-rm]').forEach(b=>b.onclick=()=>{pullRecipe();rd.ings=rd.ings.filter(i=>i.id!==b.dataset.rm);const y=window.scrollY;rRecipe();window.scrollTo(0,y)});
-  $('#ring').onclick=()=>{pullRecipe();rd.ings.push({id:uid(),code:'',desc:'',qty:'',unit:'',yield:100,manual:''});const y=window.scrollY;rRecipe();window.scrollTo(0,y);const l=[...V().querySelectorAll('.ing [data-g="desc"]')].pop();l&&l.focus()};
+  $('#ring').onclick=()=>{pullRecipe();const last=rd.ings[rd.ings.length-1];rd.ings.push({id:uid(),supId:last&&last.supId!=='__man'?last.supId:'',code:'',desc:'',qty:'',unit:'',yield:100,manual:''});rRecipe();const l=[...V().querySelectorAll('.ing')].pop();if(l){l.scrollIntoView({block:'center'});const s=l.querySelector('[data-g="pick"]')||l.querySelector('[data-g="desc"]');s&&s.focus()}};
   $('#rsave').onclick=()=>{
     pullRecipe();
     if(!rd.name){toast('Γράψε όνομα πιάτου');window.scrollTo(0,0);return}
