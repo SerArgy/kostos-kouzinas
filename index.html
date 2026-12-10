@@ -125,7 +125,7 @@ a{color:var(--pri)}
 const SUPABASE_URL='https://ompjpwgijhstfoafojzq.supabase.co';
 const SUPABASE_KEY='sb_publishable_9g8o0tVWIRRKCHgHSKxwuQ_NscqW_-X';
 const DB_NAME='kitchen-cost',LS_KEY='kitchen_cost_v3';
-const APP_VERSION='1.2.0';
+const APP_VERSION='1.2.1';
 const VAT_FOOD=13;
 
 /* ================= βοηθητικά ================= */
@@ -772,7 +772,7 @@ function rMore(){
   <div class="card d">${exps().length} αγορές · ${revs().length} εγγραφές τζίρου · ${session?'συγχρονίζονται με το cloud':'αποθηκεύονται μόνο σε αυτή τη συσκευή'}.</div>`;
   V().querySelectorAll('[data-go]').forEach(el=>el.onclick=()=>setTab('more',el.dataset.go));
   $('#tourbtn').onclick=()=>{S.tour='shop';saveNow();setTab('more','shops')};
-  $('#updbtn').onclick=async()=>{toast('Έλεγχος…');const v=await checkUpdate();if(v===null)toast('Δεν έγινε έλεγχος — χρειάζεται internet');else if(v)applyUpdate();else toast('Έχεις την τελευταία έκδοση ✓')};
+  $('#updbtn').onclick=async()=>{toast('Έλεγχος…');const v=await checkUpdate();if(v===null)toast(updErr==='missing'?'Δεν βρέθηκε το version.json στο GitHub':updErr==='bad'?'Το version.json στο GitHub είναι λάθος':updErr==='net'?'Δεν υπάρχει σύνδεση με το GitHub':'Ο έλεγχος απέτυχε ('+updErr+')');else if(v)applyUpdate();else toast('Έχεις την τελευταία έκδοση ✓')};
 }
 
 /* ---------- Λογαριασμός ---------- */
@@ -1428,17 +1428,19 @@ function guide(){
 }
 
 /* ================= ενημερώσεις ================= */
-let newVersion=null;
+let newVersion=null,updErr='';
 const vcmp=(a,b)=>{const x=String(a).split('.').map(Number),y=String(b).split('.').map(Number);for(let i=0;i<3;i++){if((x[i]||0)!==(y[i]||0))return(x[i]||0)-(y[i]||0)}return 0};
 async function checkUpdate(){
   if(!/^https?:/.test(location.protocol))return false;
   try{
-    const r=await fetch('version.json?t='+Date.now(),{cache:'no-store'});
-    if(!r.ok)return null;
-    const j=await r.json();
+    let r;
+    try{r=await fetch('version.json?t='+Date.now(),{cache:'no-store'})}catch(e){updErr='net';return null}
+    if(!r.ok){updErr=r.status===404?'missing':'http '+r.status;return null}
+    let j;try{j=await r.json()}catch(e){updErr='bad';return null}
+    updErr='';
     if(j&&j.version&&vcmp(j.version,APP_VERSION)>0){if(newVersion!==j.version){newVersion=j.version;softRender()}return j.version}
     return false;
-  }catch(e){return null}
+  }catch(e){updErr='net';return null}
 }
 async function applyUpdate(){
   toast('Ενημέρωση…');
