@@ -97,6 +97,9 @@ a{color:var(--pri)}
 #sync.err{background:#c8402f}#sync.wait{background:#d98e04}
 .code{font-size:26px;letter-spacing:6px;text-align:center;font-weight:700}
 .mem{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:10px 0;border-bottom:1px solid var(--line)}.mem:last-child{border-bottom:0}
+.spin{width:38px;height:38px;border:4px solid var(--line);border-top-color:var(--pri);border-radius:50%;animation:spin 1s linear infinite;margin:18px auto}@keyframes spin{to{transform:rotate(360deg)}}
+.rl{background:#fff;border:1px solid var(--line);border-radius:12px;padding:10px;margin-top:10px}.rl.off{opacity:.45}
+.rlh{display:flex;justify-content:space-between;align-items:center;gap:8px}
 .mem button{border:0;background:#fbe9e6;color:var(--bad);border-radius:99px;padding:6px 12px;font:inherit;font-size:13px;cursor:pointer}
 </style>
 </head>
@@ -498,7 +501,8 @@ function catalog(){
 }
 function rAdd(){
   header('Νέα αγορά','Καταχώρηση τιμολογίου');
-  V().innerHTML=`<div class="card"><h3>Τιμολόγιο</h3>
+  V().innerHTML=`<button class="btn sec" id="aphoto" style="margin:0 0 12px">📸 Φωτογραφία τιμολογίου</button><input type="file" id="afile" accept="image/*" class="hidden">
+  <div class="card"><h3>Τιμολόγιο</h3>
   <div class="row2"><div><label>Ημερομηνία</label><input type="date" id="ad" value="${inv.date}"></div>
   <div><label>Προμηθευτής</label><select id="as"><option value="">— Διάλεξε —</option>${sups().map(s=>`<option value="${esc(s.id)}" ${s.id===inv.sup?'selected':''}>${esc(s.name)}</option>`).join('')}<option value="__new" ${inv.sup==='__new'?'selected':''}>➕ Νέος…</option></select></div></div>
   <input id="asn" class="${inv.sup==='__new'?'':'hidden'}" placeholder="Όνομα νέου προμηθευτή" style="margin-top:8px" value="${esc(inv.newSup)}" autocomplete="off">
@@ -556,6 +560,12 @@ function rAdd(){
     rAdd();$('#acode').focus();
   };
   lines();
+  $('#aphoto').onclick=()=>{
+    if(!sb||!session){toast('Για τη φωτογραφία χρειάζεται σύνδεση λογαριασμού');setTab('more','acct');return}
+    if(navigator.onLine===false){toast('Χρειάζεται internet για να διαβαστεί το τιμολόγιο');return}
+    $('#afile').click();
+  };
+  $('#afile').onchange=e=>{const f=e.target.files[0];e.target.value='';if(f)readInvoice(f)};
   ['#acode','#ap','#aq','#asn'].forEach(id=>$(id).addEventListener('input',guide));
   guide();
 }
@@ -566,6 +576,106 @@ function lines(){
   <button class="btn sec" id="anew">✓ Τέλος — νέο τιμολόγιο</button></div>`;
   $('#alines').querySelectorAll('[data-id]').forEach(el=>el.onclick=()=>editExpense(el.dataset.id));
   $('#anew').onclick=()=>{inv.lines=[];inv.sup='';rAdd();toast('Έτοιμο για νέο τιμολόγιο')};
+}
+
+/* ================= Φωτογραφία τιμολογίου ================= */
+function shrink(file,max=1800){
+  return new Promise((res,rej)=>{
+    const img=new Image(),url=URL.createObjectURL(file);
+    img.onload=()=>{
+      const k=Math.min(1,max/Math.max(img.naturalWidth,img.naturalHeight));
+      const c=document.createElement('canvas');c.width=Math.round(img.naturalWidth*k);c.height=Math.round(img.naturalHeight*k);
+      c.getContext('2d').drawImage(img,0,0,c.width,c.height);URL.revokeObjectURL(url);
+      res(c.toDataURL('image/jpeg',0.85).split(',')[1]);
+    };
+    img.onerror=()=>{URL.revokeObjectURL(url);rej(new Error('Η φωτογραφία δεν άνοιξε'))};
+    img.src=url;
+  });
+}
+async function fnError(error){try{const j=await error.context.json();return j.error||error.message}catch(e){return error.message||String(error)}}
+async function readInvoice(file){
+  openSheet(`<h2>📸 Διαβάζω το τιμολόγιο…</h2><div class="spin"></div><p class="d" style="text-align:center">Συνήθως παίρνει 10–30 δευτερόλεπτα.</p>`,()=>{});
+  $('#sheet').onclick=null;
+  try{
+    const image=await shrink(file);
+    const{data,error}=await sb.functions.invoke('read-invoice',{body:{image,mime:'image/jpeg',suppliers:sups().map(s=>s.name)}});
+    if(error)throw new Error(await fnError(error));
+    if(!data||data.error)throw new Error(data&&data.error||'Κενή απάντηση');
+    if(!Array.isArray(data.lines)||!data.lines.length)throw new Error('Δεν βρέθηκαν γραμμές προϊόντων. Δοκίμασε πιο καθαρή φωτογραφία, ίσια και με καλό φως.');
+    reviewInvoice(data);
+  }catch(e){
+    openSheet(`<h2>Δεν διαβάστηκε το τιμολόγιο</h2><p>${esc(e.message)}</p><button class="btn" id="rtry">📸 Δοκίμασε ξανά</button><button class="btn sec" id="rclose">Κλείσιμο</button>`,root=>{
+      root.querySelector('#rclose').onclick=closeSheet;
+      root.querySelector('#rtry').onclick=()=>{closeSheet();$('#afile')&&$('#afile').click()};
+    });
+  }
+}
+const norm=s=>String(s||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/ς/g,'σ').replace(/[^a-z0-9α-ω]+/g,' ').trim();
+const n2=v=>{const x=typeof v==='number'?v:parseNum(v);return isFinite(x)?x:NaN};
+function reviewInvoice(data){
+  const cat=catalog(),byCode=new Map();
+  for(const c of cat.values())for(const e of Object.values(c.bySup))if(e.code)byCode.set(e.code.toLowerCase(),e);
+  const byDesc=new Map();for(const c of cat.values())byDesc.set(norm(c.desc),c.last);
+  const sn=String(data.supplier||'').trim(),snl=norm(sn);
+  const sm=snl?sups().find(s=>norm(s.name)===snl)||sups().find(s=>{const x=norm(s.name);return x.length>2&&(snl.includes(x)||x.includes(snl))}):null;
+  const rv={supId:sm?sm.id:(sn?'__new':(inv.sup&&inv.sup!=='__new'?inv.sup:'')),newSup:sm?'':sn,
+    date:/^\d{4}-\d{2}-\d{2}$/.test(data.date||'')?data.date:inv.date,shop:inv.shop,
+    lines:data.lines.map(l=>{
+      const code=String(l.code||'').trim(),desc=String(l.desc||'').trim();
+      const hit=(code&&byCode.get(code.toLowerCase()))||byDesc.get(norm(desc));
+      let qty=n2(l.qty),price=n2(l.price);const total=n2(l.total);
+      if(!(price>=0)&&total>=0&&qty>0)price=total/qty;
+      return{on:!!desc,code,desc:hit&&!desc?hit.desc:desc,qty:qty>0?qty:'',unit:String(l.unit||(hit&&hit.unit)||'τεμ'),price:price>=0?Math.round(price*10000)/10000:'',
+        catId:hit&&cats().some(c=>c.id===hit.catId)?hit.catId:inv.cat,known:!!hit};
+    })};
+  const netTotal=n2(data.net_total);
+  const chk=sum=>isFinite(netTotal)?`Καθαρό σύνολο τιμολογίου: ${eur(netTotal)} · ${Math.abs(netTotal-sum)<0.05?'✓ ταιριάζει':'⚠️ διαφέρει κατά '+eur(sum-netTotal)+' — έλεγξε τις γραμμές'}`:'';
+  const draw=()=>{
+    const sum=rv.lines.filter(l=>l.on).reduce((a,l)=>a+(n2(l.qty)||0)*(n2(l.price)||0),0);
+    openSheet(`<h2>Έλεγξε το τιμολόγιο</h2>
+    <div class="d">Διάβασα ${rv.lines.length} γραμμές${data.invoice_no?` · Αρ. ${esc(data.invoice_no)}`:''}. Διόρθωσε ό,τι χρειάζεται πριν την καταχώρηση.</div>
+    <div class="row2"><div><label>Ημερομηνία</label><input type="date" id="rvd" value="${rv.date}"></div>
+    <div><label>Προμηθευτής</label><select id="rvs"><option value="">— Διάλεξε —</option>${sups().map(s=>`<option value="${esc(s.id)}" ${s.id===rv.supId?'selected':''}>${esc(s.name)}</option>`).join('')}<option value="__new" ${rv.supId==='__new'?'selected':''}>➕ Νέος…</option></select></div></div>
+    <input id="rvsn" class="${rv.supId==='__new'?'':'hidden'}" placeholder="Όνομα νέου προμηθευτή" style="margin-top:8px" value="${esc(rv.newSup)}">
+    ${shops().length>1?`<label>Μαγαζί</label>${seg('rvsh',shopIds(),rv.shop,shopNames())}`:''}
+    ${rv.lines.map((l,i)=>`<div class="rl ${l.on?'':'off'}" data-i="${i}">
+      <div class="rlh"><label class="chk" style="margin:0"><input type="checkbox" data-on ${l.on?'checked':''}> Γραμμή ${i+1}${l.known?' · <span class="d">γνωστό προϊόν</span>':''}</label><b data-tot>${eur((n2(l.qty)||0)*(n2(l.price)||0))}</b></div>
+      <div class="row2" style="grid-template-columns:.8fr 2fr;margin-top:6px"><input data-f="code" value="${esc(l.code)}" placeholder="Κωδικός"><input data-f="desc" value="${esc(l.desc)}" placeholder="Περιγραφή"></div>
+      <div class="row3" style="margin-top:6px"><input data-f="qty" inputmode="decimal" value="${inNum(l.qty,3)}" placeholder="Ποσ."><input data-f="unit" value="${esc(l.unit)}" placeholder="Μον."><input data-f="price" inputmode="decimal" value="${inNum(l.price,4)}" placeholder="Τιμή €"></div>
+      <select data-f="catId" style="margin-top:6px">${cats().map(c=>`<option value="${esc(c.id)}" ${c.id===l.catId?'selected':''}>${esc(c.name)}</option>`).join('')}</select>
+    </div>`).join('')}
+    <div class="total">Σύνολο γραμμών: <b id="rvsum">${eur(sum)}</b><div class="d" id="rvchk">${chk(sum)}</div></div>
+    <button class="btn" id="rvsave">✓ Καταχώρηση</button><button class="btn sec" id="rvcancel">Άκυρο</button>`,root=>{
+      const g=s=>root.querySelector(s);
+      const pull=()=>{
+        rv.date=g('#rvd').value||rv.date;rv.supId=g('#rvs').value;rv.newSup=g('#rvsn').value;
+        root.querySelectorAll('.rl').forEach(el=>{const l=rv.lines[+el.dataset.i];l.on=el.querySelector('[data-on]').checked;
+          el.querySelectorAll('[data-f]').forEach(inp=>{const f=inp.dataset.f;l[f]=f==='qty'||f==='price'?parseNum(inp.value):inp.value.trim()})});
+      };
+      const totals=()=>{pull();let s=0;root.querySelectorAll('.rl').forEach(el=>{const l=rv.lines[+el.dataset.i];const v=(l.qty||0)*(l.price||0);el.querySelector('[data-tot]').textContent=eur(isFinite(v)?v:0);el.classList.toggle('off',!l.on);if(l.on&&isFinite(v))s+=v});g('#rvsum').textContent=eur(s);g('#rvchk').textContent=chk(s)};
+      root.querySelectorAll('.rl input').forEach(i=>i.addEventListener('input',totals));
+      root.querySelectorAll('[data-on]').forEach(i=>i.addEventListener('change',totals));
+      g('#rvs').onchange=()=>{pull();draw()};
+      onSeg(root,'rvsh',v=>rv.shop=v);
+      g('#rvcancel').onclick=closeSheet;
+      g('#rvsave').onclick=()=>{
+        pull();
+        let supId=rv.supId;
+        if(supId==='__new'){const nm=rv.newSup.trim();if(!nm){toast('Γράψε το όνομα του προμηθευτή');return}
+          const ex=sups().find(s=>s.name.toLowerCase()===nm.toLowerCase());supId=ex?ex.id:add('sups',{id:uid(),name:nm,phone:'',note:''}).id}
+        if(!supId){toast('Διάλεξε προμηθευτή');return}
+        const on=rv.lines.map((l,i)=>({...l,i})).filter(l=>l.on);
+        if(!on.length){toast('Δεν έχει επιλεγεί καμία γραμμή');return}
+        const bad=on.find(l=>!l.desc||!(l.qty>0)||!(l.price>=0));
+        if(bad){toast(`Γραμμή ${bad.i+1}: έλεγξε περιγραφή, ποσότητα και τιμή`);return}
+        const ids=on.map(l=>add('expenses',{id:uid(),date:rv.date,code:l.code,desc:l.desc,qty:l.qty,price:l.price,unit:l.unit||'τεμ',catId:l.catId,shopId:rv.shop,supId,photo:null}).id);
+        if(S.tour==='buy')S.tour='rev';
+        inv.date=rv.date;inv.sup=supId;inv.shop=rv.shop;inv.lines=ids;
+        save();closeSheet();rAdd();toast(`Καταχωρήθηκαν ${ids.length} γραμμές ✓`);
+      };
+    });
+  };
+  draw();
 }
 
 /* ================= Τζίρος ================= */

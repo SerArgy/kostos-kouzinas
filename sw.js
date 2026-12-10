@@ -1,5 +1,5 @@
 // Κόστος Κουζίνας — λειτουργία χωρίς internet
-const CACHE = 'kk-v1';
+const CACHE = 'kk-v2';
 const LOCAL = ['./', './index.html', './manifest.webmanifest', './icon-192.png', './icon-512.png', './apple-touch-icon.png'];
 const CDN = 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js';
 
