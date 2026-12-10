@@ -100,6 +100,8 @@ a{color:var(--pri)}
 .spin{width:38px;height:38px;border:4px solid var(--line);border-top-color:var(--pri);border-radius:50%;animation:spin 1s linear infinite;margin:18px auto}@keyframes spin{to{transform:rotate(360deg)}}
 .rl{background:#fff;border:1px solid var(--line);border-radius:12px;padding:10px;margin-top:10px}.rl.off{opacity:.45}
 .rlh{display:flex;justify-content:space-between;align-items:center;gap:8px}
+.upd{position:sticky;top:0;z-index:4;margin:-12px -12px 12px;background:#f2b705;color:#1d2321;padding:10px 14px;display:flex;align-items:center;justify-content:space-between;gap:10px;font-weight:600;font-size:15px}
+.upd button{border:0;background:#1d2321;color:#fff;border-radius:99px;padding:8px 14px;font:inherit;font-size:14px;cursor:pointer}
 .mem button{border:0;background:#fbe9e6;color:var(--bad);border-radius:99px;padding:6px 12px;font:inherit;font-size:13px;cursor:pointer}
 </style>
 </head>
@@ -123,6 +125,7 @@ a{color:var(--pri)}
 const SUPABASE_URL='https://ompjpwgijhstfoafojzq.supabase.co';
 const SUPABASE_KEY='sb_publishable_9g8o0tVWIRRKCHgHSKxwuQ_NscqW_-X';
 const DB_NAME='kitchen-cost',LS_KEY='kitchen_cost_v3';
+const APP_VERSION='1.1.0';
 
 /* ================= βοηθητικά ================= */
 const $=s=>document.querySelector(s);
@@ -363,6 +366,7 @@ function render(){
     $('#gocat').onclick=()=>setTab('more','cats');
   }else({dash:rDash,list:rList,add:rAdd,rev:rRev,more:rMore})[tab]();
   if(!persistOK)V().insertAdjacentHTML('afterbegin','<div class="warn">⚠️ Αυτό το παράθυρο δεν επιτρέπει αποθήκευση στη συσκευή.</div>');
+  if(newVersion){V().insertAdjacentHTML('afterbegin',`<div class="upd"><span>🎉 Νέα έκδοση ${esc(newVersion)}</span><button id="updgo">Ενημέρωση</button></div>`);$('#updgo').onclick=applyUpdate}
   setStatus();guide();
 }
 function seg(name,opts,valNow,labels){return`<div class="seg${opts.length>3?' g2':''}" data-seg="${name}">${opts.map((o,i)=>`<button type="button" data-v="${esc(o)}" class="${o===valNow?'on':''}">${esc(labels?labels[i]:o)}</button>`).join('')}</div>`}
@@ -723,10 +727,12 @@ function rMore(){
   <div class="item" data-go="cats"><span>🏷️ Κατηγορίες</span><span>${cats().length} ›</span></div>
   <div class="item" data-go="sup"><span>🚚 Προμηθευτές</span><span>${sups().length} ›</span></div>
   <div class="item" data-go="data"><span>💾 Δεδομένα & αντίγραφα</span><span>›</span></div>
-  <div class="item" id="tourbtn"><span>🧭 Δείξε μου ξανά τον οδηγό</span><span>›</span></div></div>
+  <div class="item" id="tourbtn"><span>🧭 Δείξε μου ξανά τον οδηγό</span><span>›</span></div>
+  <div class="item" id="updbtn"><span>🔄 Έλεγχος για ενημέρωση</span><span class="d">έκδοση ${APP_VERSION} ›</span></div></div>
   <div class="card d">${exps().length} αγορές · ${revs().length} εγγραφές τζίρου · ${session?'συγχρονίζονται με το cloud':'αποθηκεύονται μόνο σε αυτή τη συσκευή'}.</div>`;
   V().querySelectorAll('[data-go]').forEach(el=>el.onclick=()=>setTab('more',el.dataset.go));
   $('#tourbtn').onclick=()=>{S.tour='shop';saveNow();setTab('more','shops')};
+  $('#updbtn').onclick=async()=>{toast('Έλεγχος…');const v=await checkUpdate();if(v===null)toast('Δεν έγινε έλεγχος — χρειάζεται internet');else if(v)applyUpdate();else toast('Έχεις την τελευταία έκδοση ✓')};
 }
 
 /* ---------- Λογαριασμός ---------- */
@@ -1086,6 +1092,28 @@ function guide(){
   s?showCoach(...s):showCoach(null);
 }
 
+/* ================= ενημερώσεις ================= */
+let newVersion=null;
+const vcmp=(a,b)=>{const x=String(a).split('.').map(Number),y=String(b).split('.').map(Number);for(let i=0;i<3;i++){if((x[i]||0)!==(y[i]||0))return(x[i]||0)-(y[i]||0)}return 0};
+async function checkUpdate(){
+  if(!/^https?:/.test(location.protocol))return false;
+  try{
+    const r=await fetch('version.json?t='+Date.now(),{cache:'no-store'});
+    if(!r.ok)return null;
+    const j=await r.json();
+    if(j&&j.version&&vcmp(j.version,APP_VERSION)>0){if(newVersion!==j.version){newVersion=j.version;softRender()}return j.version}
+    return false;
+  }catch(e){return null}
+}
+async function applyUpdate(){
+  toast('Ενημέρωση…');
+  try{await saveNow();if(session)await sync()}catch(e){}
+  try{if('caches' in window){for(const k of await caches.keys())await caches.delete(k)}}catch(e){}
+  try{const reg=navigator.serviceWorker&&await navigator.serviceWorker.getRegistration();if(reg)await reg.update()}catch(e){}
+  location.reload();
+}
+setTimeout(checkUpdate,3000);
+
 /* ================= εκκίνηση ================= */
 (async()=>{
   await load();render();
@@ -1099,7 +1127,7 @@ function guide(){
 })();
 setInterval(()=>{if(document.visibilityState==='visible')sync()},60000);
 addEventListener('online',()=>sync());
-document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')sync();else saveNow()});
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'){sync();checkUpdate()}else saveNow()});
 addEventListener('pagehide',()=>saveNow());
 window.__app={get S(){return S},sync,render};
 if('serviceWorker' in navigator&&location.protocol==='https:'&&/github\.io$/.test(location.hostname)){navigator.serviceWorker.register('sw.js').catch(()=>{})}
