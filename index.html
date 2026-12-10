@@ -125,7 +125,7 @@ a{color:var(--pri)}
 const SUPABASE_URL='https://ompjpwgijhstfoafojzq.supabase.co';
 const SUPABASE_KEY='sb_publishable_9g8o0tVWIRRKCHgHSKxwuQ_NscqW_-X';
 const DB_NAME='kitchen-cost',LS_KEY='kitchen_cost_v3';
-const APP_VERSION='1.4.0';
+const APP_VERSION='1.4.1';
 const VAPID_PUBLIC='BAvdVjdFzk-dQThPmZFaRb8leoo6_107lx68LiVk1hwlLW9fkPzCxikVhR5JZbQ5rA3ZMQjDBtsLp7YHKlnRrSg';
 const VAT_FOOD=13;
 const PUNITS=[['κιλ','Κιλά'],['γρ','Γραμμάρια'],['λτ','Λίτρα'],['τεμ','Τεμάχια'],['κιβ','Κιβώτιο']];
@@ -644,17 +644,28 @@ function shrink(file,max=1800){
   });
 }
 async function fnError(error){try{const j=await error.context.json();return j.error||error.message}catch(e){return error.message||String(error)}}
+let readRun=0;
 async function readInvoice(file){
-  openSheet(`<h2>📸 Διαβάζω το τιμολόγιο…</h2><div class="spin"></div><p class="d" style="text-align:center">Συνήθως παίρνει 10–30 δευτερόλεπτα.</p>`,()=>{});
+  const run=++readRun,t0=Date.now();
+  openSheet(`<h2>📸 Διαβάζω το τιμολόγιο…</h2><div class="spin"></div><p class="d" style="text-align:center" id="rdt">Συνήθως παίρνει 10–30 δευτερόλεπτα.</p><button class="btn sec" id="rcancel">Άκυρο</button>`,root=>{
+    root.querySelector('#rcancel').onclick=()=>{readRun++;closeSheet();toast('Ακυρώθηκε')};
+  });
   $('#sheet').onclick=null;
+  const tick=setInterval(()=>{const el=$('#rdt');if(!el||run!==readRun){clearInterval(tick);return}const s=Math.round((Date.now()-t0)/1000);
+    el.textContent=s<30?'Συνήθως παίρνει 10–30 δευτερόλεπτα.':`${s}″ — το Gemini έχει φόρτο, ξαναδοκιμάζω…`},1000);
   try{
     const image=await shrink(file);
-    const{data,error}=await sb.functions.invoke('read-invoice',{body:{image,mime:'image/jpeg',suppliers:sups().map(s=>s.name)}});
+    const timeout=new Promise((_,rej)=>setTimeout(()=>rej(new Error('Άργησε πάνω από 75 δευτερόλεπτα — το Gemini μάλλον έχει φόρτο. Δοκίμασε ξανά σε 1–2 λεπτά.')),75000));
+    const{data,error}=await Promise.race([sb.functions.invoke('read-invoice',{body:{image,mime:'image/jpeg',suppliers:sups().map(s=>s.name)}}),timeout]);
+    clearInterval(tick);
+    if(run!==readRun)return;
     if(error)throw new Error(await fnError(error));
     if(!data||data.error)throw new Error(data&&data.error||'Κενή απάντηση');
     if(!Array.isArray(data.lines)||!data.lines.length)throw new Error('Δεν βρέθηκαν γραμμές προϊόντων. Δοκίμασε πιο καθαρή φωτογραφία, ίσια και με καλό φως.');
     reviewInvoice(data);
   }catch(e){
+    clearInterval(tick);
+    if(run!==readRun)return;
     openSheet(`<h2>Δεν διαβάστηκε το τιμολόγιο</h2><p>${esc(e.message)}</p><button class="btn" id="rtry">📸 Δοκίμασε ξανά</button><button class="btn sec" id="rclose">Κλείσιμο</button>`,root=>{
       root.querySelector('#rclose').onclick=closeSheet;
       root.querySelector('#rtry').onclick=()=>{closeSheet();$('#afile')&&$('#afile').click()};
