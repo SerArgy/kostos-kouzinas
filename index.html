@@ -125,7 +125,8 @@ a{color:var(--pri)}
 const SUPABASE_URL='https://ompjpwgijhstfoafojzq.supabase.co';
 const SUPABASE_KEY='sb_publishable_9g8o0tVWIRRKCHgHSKxwuQ_NscqW_-X';
 const DB_NAME='kitchen-cost',LS_KEY='kitchen_cost_v3';
-const APP_VERSION='1.1.0';
+const APP_VERSION='1.2.0';
+const VAT_FOOD=13;
 
 /* ================= βοηθητικά ================= */
 const $=s=>document.querySelector(s);
@@ -153,8 +154,9 @@ const idb={
   get(k){return new Promise((res,rej)=>{const q=this.db.transaction('kv').objectStore('kv').get(k);q.onsuccess=()=>res(q.result);q.onerror=()=>rej(q.error)})},
   set(k,v){return new Promise((res,rej)=>{const tx=this.db.transaction('kv','readwrite');tx.objectStore('kv').put(v,k);tx.oncomplete=()=>res();tx.onerror=()=>rej(tx.error)})}
 };
-const emptyData=()=>({shops:[],cats:[],sups:[],expenses:[],revenue:[]});
-const newState=()=>({v:3,...emptyData(),ui:{from:'',to:''},tour:'shop',ws:null,wsName:'',syncedWs:null,lastPull:{},lastSync:null,email:''});
+const emptyData=()=>({shops:[],cats:[],sups:[],expenses:[],revenue:[],recipes:[],menu:[],transfers:[],bfast:[]});
+const DATA_KEYS=['shops','cats','sups','expenses','revenue','recipes','menu','transfers','bfast'];
+const newState=()=>({v:3,...emptyData(),ui:{from:'',to:''},tour:'shop',ws:null,wsName:'',syncedWs:null,lastPull:{},lastSync:null,email:'',role:'owner'});
 let S=newState(),persistOK=true,useIdb=false;
 async function load(){
   let txt=null;
@@ -195,11 +197,11 @@ function del(k,r){if(S.syncedWs){r.del=1;touch(r)}else S[k]=S[k].filter(x=>x!==r
 const inRange=d=>(!S.ui.from||d>=S.ui.from)&&(!S.ui.to||d<=S.ui.to);
 function periodLabel(){const{from,to}=S.ui;if(!from&&!to)return'Όλη η περίοδος';return(from?dmy(from):'…')+' – '+(to?dmy(to):'…')}
 const TYPES={
-  hotel:{icon:'🏨',label:'Εστιατόριο ξενοδοχείου',desc:'Με ημιδιατροφή και πρωινό μπουφέ',cats:[['Εστιατόριο',1,0],['Μπουφές',0,1],['Προσωπικό',0,0],['Μπαρ',0,0]]},
+  hotel:{icon:'🏨',label:'Ξενοδοχείο',desc:'Εστιατόριο με ημιδιατροφή — ξεκλειδώνει Πρωινό μπουφέ και Αυτοπαραδόσεις',cats:[['Εστιατόριο',1,0],['Μπουφές',0,1],['Προσωπικό',0,0],['Μπαρ',0,0]]},
   restaurant:{icon:'🍽️',label:'Εστιατόριο',desc:'Απλό εστιατόριο, ταβέρνα, ψητοπωλείο',cats:[['Τρόφιμα',1,0],['Ποτά',1,0],['Προσωπικό',0,0]]},
   shop:{icon:'🏪',label:'Άλλο μαγαζί',desc:'Καφέ, μπαρ, κάβα ή οποιοδήποτε μαγαζί',cats:[['Εμπορεύματα',1,0],['Αναλώσιμα',0,0]]}
 };
-const shopDefaults=()=>({type:'',targetMode:'pct',target:30,budgetEur:0,halfboard:0,guests:0,ppTarget:0,stockRest:0,stockBuf:0,costCats:[],ppCats:[]});
+const shopDefaults=()=>({type:'',targetMode:'pct',target:30,budgetEur:0,halfboard:0,guests:0,ppTarget:0,stockRest:0,stockBuf:0,costCats:[],ppCats:[],bfBudget:0,trRevenue:false});
 function rate(spent,limit){return!(limit>0)?'none':spent>limit?'bad':spent>=limit*0.7?'mid':'good'}
 const RATE={good:'Καλό',mid:'Μέτριο',bad:'Κακό'};
 function stats(id){
@@ -210,7 +212,10 @@ function stats(id){
   ex.forEach(e=>{by[e.catId]=(by[e.catId]||0)+val(e);sup[e.supId]=(sup[e.supId]||0)+val(e)});
   const turnover=rv.reduce((s,r)=>s+r.amount,0);
   const days=new Set(rv.map(r=>r.date)).size;
-  const hb=hotel?(+st.halfboard||0):0,total=turnover+hb;
+  const bf=live(S.bfast).filter(b=>b.shopId===id&&inRange(b.date));
+  const guests=bf.length?bf.reduce((a,b)=>a+(+b.guests||0),0):(+st.guests||0);
+  const trNet=hotel?live(S.transfers).filter(x=>x.shopId===id&&inRange(x.date)).reduce((a,x)=>a+x.qty*x.price/(1+VAT_FOOD/100),0):0;
+  const hb=hotel?(+st.halfboard||0):0,total=turnover+hb+(hotel&&st.trRevenue?trNet:0);
   const ok=c=>cats().some(x=>x.id===c);
   const costCats=st.costCats.filter(ok),ppCats=hotel?st.ppCats.filter(ok):[];
   const rest=costCats.reduce((a,c)=>a+(by[c]||0),0)-(+st.stockRest||0);
@@ -218,15 +223,20 @@ function stats(id){
   const profit=total-rest;
   const allBuy=Object.values(by).reduce((a,b)=>a+b,0);
   const ppSpent=ppCats.reduce((a,c)=>a+(by[c]||0),0)-(+st.stockBuf||0);
-  const pp=hotel&&st.guests>0&&ppCats.length?ppSpent/st.guests:NaN;
+  const pp=hotel&&guests>0&&ppCats.length?ppSpent/guests:NaN;
   return{st,hotel,by,sup,turnover,days,avg:days?turnover/days:0,hb,total,rest,budget,rating:rate(rest,budget),profit,
-    profitPct:total?profit/total:NaN,costPct:total?rest/total:NaN,allBuy,costCats,ppCats,pp,ppRating:isFinite(pp)?rate(pp,+st.ppTarget):'none'};
+    profitPct:total?profit/total:NaN,costPct:total?rest/total:NaN,allBuy,costCats,ppCats,pp,ppRating:isFinite(pp)?rate(pp,+st.ppTarget):'none',
+    guests,bfDays:bf.length,trNet,ppSpent,bfRating:hotel?rate(ppSpent,+st.bfBudget):'none'};
 }
 
 /* ================= σύνδεση & συγχρονισμός ================= */
 let sb=null,session=null,syncState='idle',syncErr='',syncing=false,syncAgain=false,syncT=null;
 try{if(window.supabase&&SUPABASE_URL)sb=window.supabase.createClient(SUPABASE_URL,SUPABASE_KEY,{auth:{persistSession:true,autoRefreshToken:true,detectSessionInUrl:false}})}catch(e){sb=null}
-const TABLES=[['shops','shops'],['categories','cats'],['suppliers','sups'],['expenses','expenses'],['revenue','revenue']];
+const TABLES=[['shops','shops'],['categories','cats'],['suppliers','sups'],['expenses','expenses'],['revenue','revenue'],['recipes','recipes'],['menu_items','menu'],['transfers','transfers'],['breakfast','bfast']];
+const OWNER_ONLY=new Set(['recipes','menu_items']);
+const isAdmin=()=>!session||S.role==='owner';
+let missingTables=new Set();
+const isMissing=e=>/PGRST205|42P01|does not exist|Could not find the table/i.test(((e&&e.code)||'')+' '+((e&&e.message)||''));
 const CFG_KEYS=Object.keys(shopDefaults());
 function toRow(t,r){
   const b={id:r.id,workspace_id:S.ws,deleted:!!r.del};
@@ -235,6 +245,10 @@ function toRow(t,r){
   if(t==='suppliers')return{...b,name:r.name,phone:r.phone||'',note:r.note||''};
   if(t==='expenses')return{...b,date:r.date,code:r.code||'',descr:r.desc,qty:r.qty,price:r.price,unit:r.unit||'',category_id:r.catId||null,shop_id:r.shopId||null,supplier_id:r.supId||null,photo_path:r.photo||null};
   if(t==='revenue')return{...b,date:r.date,shop_id:r.shopId,amount:r.amount};
+  if(t==='recipes')return{...b,name:r.name,data:{shopId:r.shopId||null,cat:r.cat||'',portions:r.portions,ings:r.ings||[],targetFc:r.targetFc,vat:r.vat,menuPrice:r.menuPrice,notes:r.notes||''}};
+  if(t==='menu_items')return{...b,shop_id:r.shopId,code:r.code||'',name:r.name,price:r.price};
+  if(t==='transfers')return{...b,shop_id:r.shopId,date:r.date,item_id:r.itemId||null,name:r.name,qty:r.qty,price:r.price};
+  if(t==='breakfast')return{...b,shop_id:r.shopId,date:r.date,guests:r.guests};
 }
 function fromRow(t,x){
   const b={id:x.id};
@@ -243,6 +257,10 @@ function fromRow(t,x){
   if(t==='suppliers')return{...b,name:x.name,phone:x.phone||'',note:x.note||''};
   if(t==='expenses')return{...b,date:x.date,code:x.code||'',desc:x.descr,qty:+x.qty,price:+x.price,unit:x.unit||'',catId:x.category_id,shopId:x.shop_id,supId:x.supplier_id,photo:x.photo_path||null};
   if(t==='revenue')return{...b,date:x.date,shopId:x.shop_id,amount:+x.amount};
+  if(t==='recipes'){const d=x.data||{};return{...b,name:x.name,shopId:d.shopId||null,cat:d.cat||'',portions:+d.portions||1,ings:Array.isArray(d.ings)?d.ings:[],targetFc:+d.targetFc||30,vat:+d.vat||VAT_FOOD,menuPrice:d.menuPrice==null?null:+d.menuPrice,notes:d.notes||''}}
+  if(t==='menu_items')return{...b,shopId:x.shop_id,code:x.code||'',name:x.name,price:+x.price};
+  if(t==='transfers')return{...b,shopId:x.shop_id,date:x.date,itemId:x.item_id,name:x.name||'',qty:+x.qty,price:+x.price};
+  if(t==='breakfast')return{...b,shopId:x.shop_id,date:x.date,guests:+x.guests};
 }
 const pendingCount=()=>TABLES.reduce((n,[,k])=>n+S[k].filter(r=>r.dirty).length,0);
 function scheduleSync(){if(!session||!S.ws)return;clearTimeout(syncT);syncT=setTimeout(sync,1500)}
@@ -252,23 +270,26 @@ async function sync(){
   syncing=true;syncState='sync';setStatus();
   let changed=false;
   try{
-    for(const[t,k]of TABLES){
-      const dirty=S[k].filter(r=>r.dirty);
+    missingTables=new Set();
+    push:for(const[t,k]of TABLES){
+      let dirty=S[k].filter(r=>r.dirty);
+      if(OWNER_ONLY.has(t)&&!isAdmin()){dirty.forEach(r=>r.dirty=0);dirty=[]}
       for(let i=0;i<dirty.length;i+=400){
         const chunk=dirty.slice(i,i+400),vers=chunk.map(r=>r.ver);
         const{error}=await sb.from(t).upsert(chunk.map(r=>toRow(t,r)));
-        if(error)throw error;
+        if(error){if(isMissing(error)){missingTables.add(t);continue push}throw error}
         chunk.forEach((r,j)=>{if(r.ver===vers[j])r.dirty=0});
       }
       S[k]=S[k].filter(r=>!(r.del&&!r.dirty));
     }
     await saveNow();
-    for(const[t,k]of TABLES){
+    pull:for(const[t,k]of TABLES){
+      if(missingTables.has(t))continue;
       let since=S.lastPull[t]||'';
       const q=since?new Date(new Date(since).getTime()-5000).toISOString():'1970-01-01T00:00:00Z';
       for(let from=0;;from+=1000){
         const{data,error}=await sb.from(t).select('*').eq('workspace_id',S.ws).gt('updated_at',q).order('updated_at',{ascending:true}).range(from,from+999);
-        if(error)throw error;
+        if(error){if(isMissing(error)){missingTables.add(t);continue pull}throw error}
         const idx=new Map(S[k].map((r,i)=>[r.id,i]));
         for(const x of data){
           if(!since||new Date(x.updated_at)>new Date(since))since=x.updated_at;
@@ -283,6 +304,7 @@ async function sync(){
       }
       if(since)S.lastPull[t]=since;
     }
+    try{const{data}=await sb.from('members').select('role').eq('workspace_id',S.ws).eq('user_id',session.user.id);const role=data&&data[0]&&data[0].role;if(role&&role!==S.role){S.role=role;changed=true}}catch(e){}
     S.lastSync=new Date().toISOString();
     await saveNow();
     syncState='ok';syncErr='';
@@ -315,6 +337,7 @@ function clearData(){Object.assign(S,emptyData(),{lastPull:{},syncedWs:null});in
 async function afterLogin(){
   S.email=session.user.email||'';
   await sb.rpc('accept_invites');
+  S.role='member';
   const{data:wss,error}=await sb.from('workspaces').select('id,name').order('created_at',{ascending:true});
   if(error)throw error;
   if(S.syncedWs&&!wss.some(w=>w.id===S.syncedWs)){clearData();toast('Τα δεδομένα άλλου λογαριασμού αφαιρέθηκαν από τη συσκευή')}
@@ -324,6 +347,7 @@ async function afterLogin(){
     if(r.error)throw r.error;ws=r.data;
   }
   S.ws=ws.id;S.wsName=ws.name;
+  try{const{data}=await sb.from('members').select('role').eq('workspace_id',ws.id).eq('user_id',session.user.id);S.role=(data&&data[0]&&data[0].role)||'member'}catch(e){}
   if(S.syncedWs!==ws.id){TABLES.forEach(([,k])=>S[k].forEach(touch));S.syncedWs=ws.id;S.lastPull={}}
   await saveNow();await sync();
   if(shops().length&&S.tour!=='done'){S.tour=exps().length?'done':'buy';saveNow()}
@@ -385,12 +409,17 @@ function rDash(){
   const list=dashShop==='all'?shops():[getShop(dashShop)];
   let h=`<div class="card">${shops().length>1?seg('ds',['all',...shopIds()],dashShop,['Όλα',...shopNames()]):''}
   <div class="row2"><div><label>Από</label><input type="date" id="pf" value="${S.ui.from}"></div><div><label>Έως</label><input type="date" id="pt" value="${S.ui.to}"></div></div></div>`;
+  const ups=priceChanges().filter(x=>x.d>=0.05);
+  if(ups.length)h+=`<div class="card item" id="gopc" style="padding:12px 14px"><span>📈 <b>${ups.length}</b> ${ups.length===1?'προϊόν ακρίβυνε':'προϊόντα ακρίβυναν'} 5% ή περισσότερο</span><span>›</span></div>`;
   list.forEach(s=>h+=shopCard(s.id));
   V().innerHTML=h;
   onSeg(V(),'ds',v=>{dashShop=v;render()});
   $('#pf').onchange=e=>{S.ui.from=e.target.value;saveNow();render()};
   $('#pt').onchange=e=>{S.ui.to=e.target.value;saveNow();render()};
   V().querySelectorAll('[data-supid]').forEach(el=>el.onclick=()=>{supSel=el.dataset.supid;setTab('more','supd')});
+  V().querySelectorAll('[data-gobf]').forEach(el=>el.onclick=()=>{bfShop=el.dataset.gobf;setTab('more','bf')});
+  V().querySelectorAll('[data-gotr]').forEach(el=>el.onclick=()=>{trShop=el.dataset.gotr;setTab('more','tr')});
+  const pc=$('#gopc');if(pc)pc.onclick=()=>setTab('more','prices');
 }
 function shopCard(id){
   const s=stats(id),T=TYPES[s.st.type]||TYPES.shop;
@@ -412,10 +441,12 @@ function shopCard(id){
     ${s.hotel?kpi('Ημιδιατροφή',eur(s.hb),'με ΦΠΑ')+kpi('Σύνολο εσόδων',eur(s.total)):''}
     ${kpi('Κέρδος',eur(s.profit),pct(s.profitPct))}
   </div>
-  ${s.hotel?`<h3>Πρωινό μπουφέ</h3><div class="kpis">
-    ${kpi('Κόστος ανά άτομο',isFinite(s.pp)?`<span class="txt-${s.ppRating}">${eur(s.pp)}</span>`:'–',s.st.ppTarget>0?`στόχος ${eur(s.st.ppTarget)}`:(s.st.guests?'':'βάλε σύνολο ατόμων'))}
-    ${kpi('Άτομα',num(s.st.guests,0),esc(s.ppCats.map(catName).join(', ')))}
-  </div>`:''}
+  ${s.hotel?`<h3>Ξενοδοχείο</h3><div class="kpis">
+    ${kpi('🍳 Πρωινό ανά άτομο',isFinite(s.pp)?`<span class="txt-${s.ppRating}">${eur(s.pp)}</span>`:'–',s.st.ppTarget>0?`στόχος ${eur(s.st.ppTarget)}`:(s.guests?esc(s.ppCats.map(catName).join(', ')):'πέρασε άτομα πρωινού'))}
+    ${kpi('🍳 Άτομα πρωινού',num(s.guests,0),s.bfDays?`${s.bfDays} ημέρες · ΜΟ ${num(s.guests/s.bfDays,0)}`:'')}
+    ${kpi('🛎️ Αυτοπαραδόσεις',eur(s.trNet),'καθαρή αξία'+(s.st.trRevenue?' · στα έσοδα':''))}
+    ${s.st.bfBudget>0?kpi('🍳 Μπάτζετ πρωινού',`<span class="txt-${s.bfRating}">${eur(s.ppSpent)}</span>`,'από '+eur(s.st.bfBudget)):''}
+  </div><div class="row2"><button class="btn sec" data-gobf="${esc(id)}">🍳 Πρωινός μπουφές</button><button class="btn sec" data-gotr="${esc(id)}">🛎️ Αυτοπαραδόσεις</button></div>`:''}
   <h3>Αγορές ανά κατηγορία</h3>
   ${cs.length?`<div class="kpis">${cs.map(c=>kpi(esc(catName(c)),eur(s.by[c]),pct(s.allBuy?s.by[c]/s.allBuy:NaN)+' των αγορών')).join('')}</div>`:'<div class="d">Καμία αγορά στην περίοδο.</div>'}
   <h3>${sales} ανά ημέρα</h3>${chart(id)}
@@ -531,20 +562,24 @@ function rAdd(){
   $('#as').onchange=e=>{inv.sup=e.target.value;$('#asn').classList.toggle('hidden',inv.sup!=='__new');if(inv.sup==='__new')$('#asn').focus();rAdd()};
   $('#asn').oninput=e=>inv.newSup=e.target.value;
   onSeg(V(),'ash',v=>inv.shop=v);onSeg(V(),'acat',v=>inv.cat=v);
+  let refE=null;
+  const priceHint=()=>{if(!refE)return;const p=parseNum($('#apr').value);const dl=isFinite(p)?deltaHtml((p-refE.price)/refE.price):'';
+    $('#ahint').innerHTML=`Τελευταία τιμή ${eur(refE.price)} / ${esc(refE.unit)} · ${esc(supName(refE.supId))} · ${dmy(refE.date)}${dl?' · '+dl:''}`};
   const fillFrom=(e,fromCode)=>{
+    refE=e;
     if(fromCode)$('#ap').value=e.desc;else if(e.code)$('#acode').value=e.code;
     $('#au').value=e.unit;$('#apr').value=inNum(e.price,4);
     if(cats().some(c=>c.id===e.catId)){inv.cat=e.catId;V().querySelectorAll('[data-seg="acat"] button').forEach(b=>b.classList.toggle('on',b.dataset.v===e.catId))}
-    $('#ahint').textContent=`Τελευταία τιμή ${eur(e.price)} / ${e.unit} · ${supName(e.supId)} · ${dmy(e.date)}`;upd();$('#aq').focus();
+    priceHint();upd();$('#aq').focus();
   };
-  $('#ap').oninput=()=>{const c=cat.get($('#ap').value.trim().toLowerCase());if(!c){$('#ahint').textContent=$('#ap').value.trim()?'Νέο προϊόν':'';return}fillFrom(c.bySup[inv.sup]||c.last,false)};
+  $('#ap').oninput=()=>{const c=cat.get($('#ap').value.trim().toLowerCase());if(!c){refE=null;$('#ahint').textContent=$('#ap').value.trim()?'Νέο προϊόν':'';return}fillFrom(c.bySup[inv.sup]||c.last,false)};
   const codeLook=final=>{
     const k=$('#acode').value.trim().toLowerCase(),e=byCode.get(k);if(!e)return;
     if(!final&&[...byCode.keys()].some(x=>x!==k&&x.startsWith(k))){$('#ahint').textContent='Βρέθηκε: '+e.desc+' — συνέχισε ή πάτα Enter';return}
     fillFrom(e,true);guide();
   };
   $('#acode').oninput=()=>codeLook(false);$('#acode').onchange=()=>codeLook(true);
-  $('#aq').oninput=upd;$('#apr').oninput=upd;
+  $('#aq').oninput=upd;$('#apr').oninput=()=>{upd();priceHint()};
   $('#aadd').onclick=()=>{
     const d=$('#ap').value.trim(),q=parseNum($('#aq').value),p=parseNum($('#apr').value);
     let supId=inv.sup;
@@ -560,7 +595,9 @@ function rAdd(){
     if(!(p>=0)){toast('Βάλε τιμή');return}
     if(S.tour==='buy')S.tour='rev';
     const e=add('expenses',{id:uid(),date:inv.date,code:$('#acode').value.trim(),desc:d,qty:q,price:p,unit:$('#au').value.trim()||'τεμ',catId:inv.cat,shopId:inv.shop,supId,photo:null});
-    inv.lines.push(e.id);save();toast('Προστέθηκε ✓');
+    inv.lines.push(e.id);save();
+    const ch=refE&&refE.price>0?(p-refE.price)/refE.price:0;
+    toast(ch>=0.05?`Προστέθηκε ✓ · ⬆ ακρίβυνε +${pct(ch)}`:'Προστέθηκε ✓');
     rAdd();$('#acode').focus();
   };
   lines();
@@ -630,7 +667,7 @@ function reviewInvoice(data){
       let qty=n2(l.qty),price=n2(l.price);const total=n2(l.total);
       if(!(price>=0)&&total>=0&&qty>0)price=total/qty;
       return{on:!!desc,code,desc:hit&&!desc?hit.desc:desc,qty:qty>0?qty:'',unit:String(l.unit||(hit&&hit.unit)||'τεμ'),price:price>=0?Math.round(price*10000)/10000:'',
-        catId:hit&&cats().some(c=>c.id===hit.catId)?hit.catId:inv.cat,known:!!hit};
+        catId:hit&&cats().some(c=>c.id===hit.catId)?hit.catId:inv.cat,known:!!hit,prev:hit||null};
     })};
   const netTotal=n2(data.net_total);
   const chk=sum=>isFinite(netTotal)?`Καθαρό σύνολο τιμολογίου: ${eur(netTotal)} · ${Math.abs(netTotal-sum)<0.05?'✓ ταιριάζει':'⚠️ διαφέρει κατά '+eur(sum-netTotal)+' — έλεγξε τις γραμμές'}`:'';
@@ -643,7 +680,7 @@ function reviewInvoice(data){
     <input id="rvsn" class="${rv.supId==='__new'?'':'hidden'}" placeholder="Όνομα νέου προμηθευτή" style="margin-top:8px" value="${esc(rv.newSup)}">
     ${shops().length>1?`<label>Μαγαζί</label>${seg('rvsh',shopIds(),rv.shop,shopNames())}`:''}
     ${rv.lines.map((l,i)=>`<div class="rl ${l.on?'':'off'}" data-i="${i}">
-      <div class="rlh"><label class="chk" style="margin:0"><input type="checkbox" data-on ${l.on?'checked':''}> Γραμμή ${i+1}${l.known?' · <span class="d">γνωστό προϊόν</span>':''}</label><b data-tot>${eur((n2(l.qty)||0)*(n2(l.price)||0))}</b></div>
+      <div class="rlh"><label class="chk" style="margin:0"><input type="checkbox" data-on ${l.on?'checked':''}> Γραμμή ${i+1}${l.prev&&l.price>0?' · '+(deltaHtml((l.price-l.prev.price)/l.prev.price)||'<span class="d">ίδια τιμή</span>')+` <span class="d">(πριν ${eur(l.prev.price)})</span>`:(l.known?' · <span class="d">γνωστό προϊόν</span>':'')}</label><b data-tot>${eur((n2(l.qty)||0)*(n2(l.price)||0))}</b></div>
       <div class="row2" style="grid-template-columns:.8fr 2fr;margin-top:6px"><input data-f="code" value="${esc(l.code)}" placeholder="Κωδικός"><input data-f="desc" value="${esc(l.desc)}" placeholder="Περιγραφή"></div>
       <div class="row3" style="margin-top:6px"><input data-f="qty" inputmode="decimal" value="${inNum(l.qty,3)}" placeholder="Ποσ."><input data-f="unit" value="${esc(l.unit)}" placeholder="Μον."><input data-f="price" inputmode="decimal" value="${inNum(l.price,4)}" placeholder="Τιμή €"></div>
       <select data-f="catId" style="margin-top:6px">${cats().map(c=>`<option value="${esc(c.id)}" ${c.id===l.catId?'selected':''}>${esc(c.name)}</option>`).join('')}</select>
@@ -718,11 +755,14 @@ function rRev(){
 
 /* ================= Άλλα ================= */
 function rMore(){
-  const subs={acct:rAcct,shops:rShops,shopedit:rShopEdit,cats:rCats,sup:rSup,supd:rSupD,data:rData};
+  const subs={acct:rAcct,shops:rShops,shopedit:rShopEdit,cats:rCats,sup:rSup,supd:rSupD,data:rData,recipes:rRecipes,recipe:rRecipe,prices:rPrices,bf:rBf,tr:rTr};
   if(subs[sub])return subs[sub]();
   header('Άλλα');
   V().innerHTML=`<div class="card menu">
   <div class="item" data-go="acct"><span>👤 Λογαριασμός & ομάδα</span><span class="d">${session?esc(S.email):'σύνδεση'} ›</span></div>
+  <div class="item" data-go="recipes"><span>📖 Συνταγές & food cost</span><span>${live(S.recipes).length} ›</span></div>
+  <div class="item" data-go="prices"><span>📈 Αλλαγές τιμών</span><span>›</span></div>
+  ${hotels().length?`<div class="item" data-go="bf"><span>🍳 Πρωινός μπουφές</span><span>›</span></div><div class="item" data-go="tr"><span>🛎️ Αυτοπαραδόσεις</span><span>›</span></div>`:''}
   <div class="item" data-go="shops"><span>🏪 Μαγαζιά</span><span>${shops().length} ›</span></div>
   <div class="item" data-go="cats"><span>🏷️ Κατηγορίες</span><span>${cats().length} ›</span></div>
   <div class="item" data-go="sup"><span>🚚 Προμηθευτές</span><span>${sups().length} ›</span></div>
@@ -842,7 +882,8 @@ function syncDraft(){
   const g=id=>{const el=document.getElementById(id);return el?el.value:null};
   const n=(id,k)=>{const v=g(id);if(v!==null){const x=parseNum(v);draft[k]=isFinite(x)?x:0}};
   const nm=g('dn');if(nm!==null)draft.name=nm.trim();
-  n('dt','target');n('db','budgetEur');n('dhb','halfboard');n('dg','guests');n('dpt','ppTarget');n('dsb','stockBuf');n('dsr','stockRest');
+  n('dt','target');n('db','budgetEur');n('dhb','halfboard');n('dg','guests');n('dpt','ppTarget');n('dsb','stockBuf');n('dsr','stockRest');n('dbb','bfBudget');
+  const tr=document.getElementById('dtr');if(tr)draft.trRevenue=tr.checked;
   const cc=V().querySelectorAll('[data-cc]');if(cc.length)draft.costCats=[...cc].filter(x=>x.checked).map(x=>x.dataset.cc);
   const pc=V().querySelectorAll('[data-pc]');if(pc.length)draft.ppCats=[...pc].filter(x=>x.checked).map(x=>x.dataset.pc);
 }
@@ -861,11 +902,14 @@ function rShopEdit(){
       ?`<label>Στόχος κόστους %</label><input id="dt" inputmode="decimal" value="${inNum(d.target,2)}"><div class="d" style="margin-top:4px">Π.χ. 30 = οι αγορές δεν πρέπει να ξεπερνούν το 30% των εσόδων${d.type==='hotel'?' (τζίρος + ημιδιατροφή)':''}.</div>`
       :`<label>Μπάτζετ αγορών για την περίοδο €</label><input id="db" inputmode="decimal" value="${inNum(d.budgetEur,2)}"><div class="d" style="margin-top:4px">Οι αγορές δεν πρέπει να ξεπεράσουν αυτό το ποσό.</div>`}
     <div class="d" style="margin-top:8px">Αξιολόγηση: κάτω από 70% του μπάτζετ → <b>Καλό</b> · 70–100% → <b>Μέτριο</b> · πάνω από 100% → <b>Κακό</b>.</div></div>`;
-    if(d.type==='hotel')h+=`<div class="card"><h3>${step++} · Ημιδιατροφή & πρωινό μπουφέ</h3>
+    if(d.type==='hotel')h+=`<div class="card"><h3>${step++} · Ξενοδοχείο</h3>
+    <div class="d">Ξεκλειδώνουν οι ενότητες <b>🍳 Πρωινός μπουφές</b> και <b>🛎️ Αυτοπαραδόσεις</b> (στα «Άλλα» και στην κάρτα του μαγαζιού).</div>
     <label>Ημιδιατροφή περιόδου (με ΦΠΑ) €</label><input id="dhb" inputmode="decimal" value="${inNum(d.halfboard,2)}">
     <div class="d" style="margin-top:4px">Προστίθεται στα έσοδα του μαγαζιού.</div>
-    <label>Σύνολο ατόμων πρωινού στην περίοδο</label><input id="dg" inputmode="numeric" value="${inNum(d.guests,0)}">
+    <label class="chk"><input type="checkbox" id="dtr" ${d.trRevenue?'checked':''}> Οι αυτοπαραδόσεις (καθαρή αξία) μετράνε στα έσοδα</label>
+    <label>Μπάτζετ πρωινού για την περίοδο € (προαιρετικό)</label><input id="dbb" inputmode="decimal" placeholder="π.χ. 4.600" value="${d.bfBudget?inNum(d.bfBudget,2):''}">
     <label>Στόχος κόστους πρωινού ανά άτομο € (προαιρετικό)</label><input id="dpt" inputmode="decimal" placeholder="π.χ. 2,00" value="${d.ppTarget?inNum(d.ppTarget,2):''}">
+    <label>Σύνολο ατόμων πρωινού (μόνο αν ΔΕΝ τα περνάς ανά ημέρα)</label><input id="dg" inputmode="numeric" value="${inNum(d.guests,0)}">
     <label>Απόθεμα πρωινού €</label><input id="dsb" inputmode="decimal" value="${inNum(d.stockBuf,2)}"></div>`;
     h+=`<div class="card"><h3>${step++} · Κατηγορίες αγορών</h3>
     <div class="d">Ποιες μετράνε στο κόστος${d.type==='hotel'?' του εστιατορίου':''};</div>
@@ -916,7 +960,10 @@ function rShopEdit(){
     const del_=$('#ddel');
     if(del_){const id=shopEdit,ex=exps().filter(e=>e.shopId===id),rv=revs().filter(r=>r.shopId===id),c=ex.length+rv.length;
       twoTap(del_,c?`Σβήνονται και ${c} εγγραφές — ξανά`:'Πάτα ξανά για διαγραφή',()=>{
-        ex.forEach(e=>del('expenses',e));rv.forEach(r=>del('revenue',r));del('shops',getShop(id));
+        ex.forEach(e=>del('expenses',e));rv.forEach(r=>del('revenue',r));
+        ['transfers','bfast'].forEach(k=>live(S[k]).filter(x=>x.shopId===id).forEach(x=>del(k,x)));
+        if(isAdmin())live(S.menu).filter(x=>x.shopId===id).forEach(x=>del('menu',x));
+        del('shops',getShop(id));
         save();draft=null;setTab('more','shops');toast('Διαγράφηκε')})}
   }
   guide();
@@ -1030,12 +1077,300 @@ function rData(){
   const c=n=>inNum(n,4),q=s=>'"'+String(s??'').replace(/"/g,'""')+'"';
   $('#xcsv').onclick=()=>download('agores.csv','﻿'+['Ημερομηνία;Κωδικός;Περιγραφή;Ποσότητα;Μονάδα;Τιμή μον.;Αξία;Κατηγορία;Μαγαζί;Προμηθευτής',...[...exps()].sort((a,b)=>a.date<b.date?-1:1).map(e=>[dmy(e.date),q(e.code),q(e.desc),c(e.qty),q(e.unit),c(e.price),c(val(e)),q(catName(e.catId)),q(shopName(e.shopId)),q(supName(e.supId))].join(';'))].join('\r\n'),'text/csv');
   $('#xrev').onclick=()=>download('tziros.csv','﻿'+['Ημερομηνία;Μαγαζί;Ποσό',...[...revs()].sort((a,b)=>a.date<b.date?-1:1).map(r=>[dmy(r.date),q(shopName(r.shopId)),c(r.amount)].join(';'))].join('\r\n'),'text/csv');
-  $('#xjson').onclick=()=>{const o={};['shops','cats','sups','expenses','revenue'].forEach(k=>o[k]=live(S[k]).map(({dirty,ver,del,...r})=>r));download('kostos-kouzinas-'+today()+'.json',JSON.stringify({app:'kitchen-cost',v:3,...o}),'application/json')};
+  $('#xjson').onclick=()=>{const o={};DATA_KEYS.forEach(k=>o[k]=live(S[k]).map(({dirty,ver,del,...r})=>r));download('kostos-kouzinas-'+today()+'.json',JSON.stringify({app:'kitchen-cost',v:3,...o}),'application/json')};
   $('#ijson').onchange=e=>{const f=e.target.files[0];if(!f)return;f.text().then(t=>{
     try{const d=JSON.parse(t);if(d.app!=='kitchen-cost'||!Array.isArray(d.expenses))throw 0;
-      ['shops','cats','sups','expenses','revenue'].forEach(k=>{S[k].forEach(r=>del(k,r));(d[k]||[]).forEach(r=>{const ex=S[k].find(x=>x.id===r.id);if(ex){Object.assign(ex,r,{del:0});touch(ex)}else add(k,{...r})})});
+      DATA_KEYS.forEach(k=>{if(!d[k]&&!['shops','cats','sups','expenses','revenue'].includes(k))return;S[k].forEach(r=>del(k,r));(d[k]||[]).forEach(r=>{const ex=S[k].find(x=>x.id===r.id);if(ex){Object.assign(ex,r,{del:0});touch(ex)}else add(k,{...r})})});
       save();toast('Φορτώθηκε ✓');setTab('dash')}catch(_){toast('Μη έγκυρο αρχείο')}})};
-  twoTap($('#wipe'),'Σβήνονται ΟΛΑ — πάτα ξανά',()=>{['expenses','revenue','shops','cats','sups'].forEach(k=>[...S[k]].forEach(r=>del(k,r)));inv.lines=[];S.tour='shop';save();toast('Τα δεδομένα σβήστηκαν');setTab('dash')});
+  twoTap($('#wipe'),'Σβήνονται ΟΛΑ — πάτα ξανά',()=>{['expenses','revenue','transfers','bfast',...(isAdmin()?['recipes','menu']:[]),'shops','cats','sups'].forEach(k=>[...S[k]].forEach(r=>del(k,r)));inv.lines=[];S.tour='shop';save();toast('Τα δεδομένα σβήστηκαν');setTab('dash')});
+}
+
+/* ================= Αλλαγές τιμών ================= */
+const pkey=e=>e.code&&String(e.code).trim()?'c:'+String(e.code).trim().toLowerCase():'d:'+norm(e.desc);
+function deltaHtml(d){
+  if(!isFinite(d)||Math.abs(d)<0.005)return'';
+  return d>0?`<span class="txt-${d>=0.15?'bad':'mid'}">⬆ +${pct(d)}</span>`:`<span class="txt-good">⬇ ${pct(d)}</span>`;
+}
+function priceChanges(){
+  const g=new Map();
+  for(const e of exps()){const k=pkey(e);if(!g.has(k))g.set(k,[]);g.get(k).push(e)}
+  const out=[];
+  for(const arr of g.values()){
+    if(arr.length<2)continue;
+    arr.sort((a,b)=>a.date<b.date?-1:a.date>b.date?1:0);
+    const last=arr[arr.length-1];
+    if(!inRange(last.date))continue;
+    let prev=null;for(let i=arr.length-2;i>=0;i--){if(arr[i].date<last.date){prev=arr[i];break}}
+    if(!prev||!(prev.price>0))continue;
+    const d=(last.price-prev.price)/prev.price;
+    if(Math.abs(d)>=0.005)out.push({last,prev,d});
+  }
+  return out.sort((a,b)=>b.d-a.d);
+}
+let pcMode='up';
+function rPrices(){
+  header('📈 Αλλαγές τιμών',periodLabel());
+  const all=priceChanges(),list=pcMode==='up'?all.filter(x=>x.d>0):all;
+  V().innerHTML=backBtn()+`<div class="card">${seg('pcm',['up','all'],pcMode,['Μόνο αυξήσεις','Όλες οι αλλαγές'])}
+  <div class="d" style="margin-top:8px">Σύγκριση της τελευταίας αγοράς κάθε προϊόντος με την προηγούμενη. Κόκκινο = πάνω από 15%.</div></div>
+  ${list.length?`<div class="card" style="padding:4px 12px">${list.map(x=>`<div class="item" data-sup2="${esc(x.last.supId)}"><div><div>${x.last.code?`<span class="d">${esc(x.last.code)} · </span>`:''}${esc(x.last.desc)}</div>
+  <div class="d">${esc(supName(x.last.supId))} · ${eur(x.prev.price)} (${dmy(x.prev.date)}) → <b>${eur(x.last.price)}</b> (${dmy(x.last.date)}) / ${esc(x.last.unit)}</div></div><b>${deltaHtml(x.d)}</b></div>`).join('')}</div>`
+  :'<div class="card d">Καμία αλλαγή τιμής στην περίοδο.</div>'}`;
+  bindBack();onSeg(V(),'pcm',v=>{pcMode=v;rPrices()});
+  V().querySelectorAll('[data-sup2]').forEach(el=>el.onclick=()=>{supSel=el.dataset.sup2;setTab('more','supd')});
+}
+
+/* ================= Συνταγές & food cost ================= */
+const baseUnit=u=>{const s=norm(u);if(/^(κιλ|κγ|kg|ζυγ|κια)/.test(s))return'κιλ';if(/^(λτ|λιτ|lt|l$|ltr)/.test(s))return'λτ';return String(u||'τεμ').trim()||'τεμ'};
+const ingUnits=b=>b==='κιλ'?['γρ','κιλ']:b==='λτ'?['ml','λτ']:[b];
+const toBase=(q,u)=>u==='γρ'||u==='ml'?q/1000:q;
+function findPurchase(code,desc){
+  let best=null;const c=String(code||'').trim().toLowerCase(),n=norm(desc);
+  for(const e of exps()){
+    const hit=(c&&String(e.code||'').trim().toLowerCase()===c)||(!c&&n&&norm(e.desc)===n);
+    if(hit&&(!best||e.date>best.date))best=e;
+  }
+  if(!best&&c&&n)for(const e of exps())if(norm(e.desc)===n&&(!best||e.date>best.date))best=e;
+  return best;
+}
+function ingCost(g){
+  const e=findPurchase(g.code,g.desc);
+  let price=NaN,base=g.base||'κιλ',src=null;
+  if(e){price=e.price;base=baseUnit(e.unit);src=e}
+  else if(+g.manual>0){price=+g.manual}
+  const units=ingUnits(base),unit=units.includes(g.unit)?g.unit:units[0];
+  const y=(+g.yield||100)/100;
+  const cost=isFinite(price)?toBase(+g.qty||0,unit)*price/(y>0?y:1):NaN;
+  return{price,base,unit,units,src,cost};
+}
+function recipeCalc(r){
+  const lines=(r.ings||[]).map(ingCost);
+  const total=lines.reduce((a,l)=>a+(isFinite(l.cost)?l.cost:0),0);
+  const missing=lines.filter(l=>!isFinite(l.cost)).length;
+  const pp=total/(+r.portions>0?+r.portions:1);
+  const fc=(+r.targetFc>0?+r.targetFc:30)/100,vat=(isFinite(+r.vat)?+r.vat:VAT_FOOD)/100;
+  const price=f=>Math.ceil(pp/f*(1+vat)*2-1e-9)/2;
+  const mp=+r.menuPrice;
+  return{lines,total,pp,missing,fc,vat,sugg:price(fc),alt:[0.25,0.30,0.35].map(f=>[f,price(f)]),actual:mp>0?pp/(mp/(1+vat)):NaN};
+}
+const fcRate=(actual,target)=>!isFinite(actual)?'none':actual>target?'bad':actual>=target*0.9?'mid':'good';
+let recQ='',recipeEdit=null,rd=null;
+function rRecipes(){
+  header('📖 Συνταγές & food cost',isAdmin()?'Πρότυπες συνταγές με κόστος μερίδας':'Μόνο ανάγνωση');
+  const q=norm(recQ);
+  const list=live(S.recipes).filter(r=>!q||norm(r.name+' '+r.cat).includes(q)).sort((a,b)=>(a.cat||'').localeCompare(b.cat||'','el')||byName(a,b));
+  let h=backBtn();
+  if(session&&missingTables.has('recipes'))h+=`<div class="warn">Για να συγχρονίζονται οι συνταγές, τρέξε στο Supabase το <b>supabase_vima8.sql</b>.</div>`;
+  if(!isAdmin())h+=`<div class="warn">🔒 Τις συνταγές τις αλλάζει μόνο ο διαχειριστής της ομάδας. Εσύ τις βλέπεις.</div>`;
+  else h+=`<button class="btn" id="rnew" style="margin:0 0 12px">➕ Νέα συνταγή</button>`;
+  h+=`<input id="rq" type="search" placeholder="🔍 Αναζήτηση συνταγής" value="${esc(recQ)}" style="margin-bottom:12px">`;
+  if(!list.length)h+=`<div class="card d">${live(S.recipes).length?'Δεν βρέθηκε συνταγή.':'Δεν υπάρχουν ακόμα συνταγές. Τα υλικά τους παίρνουν αυτόματα την τελευταία τιμή αγοράς από τα τιμολόγιά σου.'}</div>`;
+  let cur=null;
+  list.forEach(r=>{
+    if((r.cat||'')!==cur){if(cur!==null)h+='</div>';cur=r.cat||'';h+=`<div class="dayh"><span>${esc(cur||'Χωρίς κατηγορία')}</span></div><div class="card" style="padding:4px 12px">`}
+    const c=recipeCalc(r),rt=fcRate(c.actual,c.fc);
+    h+=`<div class="item" data-rec="${esc(r.id)}"><div><div><b>${esc(r.name)}</b>${c.missing?' <span class="txt-mid">⚠️</span>':''}</div>
+    <div class="d">Κόστος μερίδας ${eur(c.pp)} · πρόταση ${eur(c.sugg)}${r.menuPrice>0?` · κατάλογος ${eur(r.menuPrice)}`:''}</div></div>
+    ${r.menuPrice>0?`<span class="badge ${rt}">${pct(c.actual)}</span>`:'<span>›</span>'}</div>`;
+  });
+  if(cur!==null)h+='</div>';
+  h+=`<details class="card"><summary><b>Πώς βγαίνει η προτεινόμενη τιμή</b></summary><div class="d" style="margin-top:8px;line-height:1.5">
+  <b>Τιμή καταλόγου (με ΦΠΑ) = κόστος μερίδας ÷ στόχος food cost × (1 + ΦΠΑ)</b>, στρογγυλεμένη προς τα πάνω στα 0,50 €.<br>
+  • Το κόστος μερίδας βγαίνει από την <b>τελευταία τιμή αγοράς</b> κάθε υλικού, με την <b>απόδοση</b> (καθάρισμα, ψήσιμο) να ανεβάζει το πραγματικό κόστος.<br>
+  • Στόχος food cost: συνήθης διεθνής στόχος 28–35% των πωλήσεων. Ενδεικτικά: γρήγορο φαγητό 25–30%, casual εστιατόριο 30–35%, fine dining 32–38%, ψητοπωλείο 35–42%.<br>
+  • ΦΠΑ υπηρεσιών εστίασης: 13% (τα ποτά/αλκοόλ μπορεί να έχουν άλλο συντελεστή — άλλαξέ τον στη συνταγή).<br>
+  • Χρώμα στην τιμή καταλόγου: πράσινο = food cost κάτω από τον στόχο, πορτοκαλί = κοντά (90–100%), κόκκινο = πάνω από τον στόχο.</div></details>`;
+  V().innerHTML=h;bindBack();
+  const rn=$('#rnew');if(rn)rn.onclick=()=>openRecipe(null);
+  let tq;$('#rq').oninput=e=>{clearTimeout(tq);tq=setTimeout(()=>{recQ=e.target.value;rRecipes();const i=$('#rq');i.focus();i.setSelectionRange(i.value.length,i.value.length)},250)};
+  V().querySelectorAll('[data-rec]').forEach(el=>el.onclick=()=>openRecipe(el.dataset.rec));
+}
+function openRecipe(id){
+  recipeEdit=id;
+  const r=id?S.recipes.find(x=>x.id===id):null;
+  const defFc=()=>{const s=shops()[0];return s&&s.targetMode==='pct'&&s.target>0?s.target:30};
+  rd=r?JSON.parse(JSON.stringify({name:r.name,shopId:r.shopId||'',cat:r.cat||'',portions:r.portions||1,ings:r.ings||[],targetFc:r.targetFc||30,vat:isFinite(+r.vat)?r.vat:VAT_FOOD,menuPrice:r.menuPrice,notes:r.notes||''}))
+    :{name:'',shopId:'',cat:'',portions:1,ings:[{id:uid(),code:'',desc:'',qty:'',unit:'',yield:100,manual:''}],targetFc:defFc(),vat:VAT_FOOD,menuPrice:null,notes:''};
+  setTab('more','recipe');
+}
+function pullRecipe(){
+  const g=id=>{const el=document.getElementById(id);return el?el.value:null};
+  if(g('rn')!==null){rd.name=g('rn').trim();rd.cat=g('rc').trim();rd.shopId=g('rs');rd.notes=g('rnt');
+    rd.portions=parseNum(g('rp'))||1;rd.targetFc=parseNum(g('rf'))||30;rd.vat=parseNum(g('rv'));if(!isFinite(rd.vat))rd.vat=VAT_FOOD;
+    const mp=parseNum(g('rm'));rd.menuPrice=mp>0?mp:null}
+  V().querySelectorAll('.ing').forEach(el=>{const x=rd.ings.find(i=>i.id===el.dataset.ing);if(!x)return;
+    el.querySelectorAll('[data-g]').forEach(inp=>{const f=inp.dataset.g;x[f]=['qty','yield','manual'].includes(f)?(inp.value.trim()===''?'':parseNum(inp.value)):inp.value.trim()})});
+}
+function rRecipe(){
+  if(!rd)return setTab('more','recipes');
+  const ro=!isAdmin(),dis=ro?'disabled':'',isNew=!recipeEdit;
+  header(isNew?'Νέα συνταγή':rd.name||'Συνταγή',ro?'Μόνο ανάγνωση':'Πρότυπη συνταγή');
+  const cat=catalog();
+  const catsList=[...new Set(live(S.recipes).map(r=>r.cat).filter(Boolean))];
+  let h=`<button class="back" id="rbk">‹ Συνταγές</button>
+  <div class="card"><label>Όνομα πιάτου</label><input id="rn" value="${esc(rd.name)}" placeholder="π.χ. Μουσακάς" ${dis}>
+  <div class="row2"><div><label>Κατηγορία πιάτου</label><input id="rc" list="rcl" value="${esc(rd.cat)}" placeholder="π.χ. Κυρίως" ${dis}><datalist id="rcl">${['Ορεκτικά','Σαλάτες','Κυρίως','Ψητά','Ζυμαρικά','Γλυκά','Πρωινό',...catsList].filter((v,i,a)=>a.indexOf(v)===i).map(c=>`<option value="${esc(c)}">`).join('')}</datalist></div>
+  <div><label>Μερίδες που βγάζει</label><input id="rp" inputmode="decimal" value="${inNum(rd.portions,2)}" ${dis}></div></div>
+  ${shops().length>1?`<label>Μαγαζί</label><select id="rs" ${dis}><option value="">Όλα τα μαγαζιά</option>${shops().map(s=>`<option value="${esc(s.id)}" ${s.id===rd.shopId?'selected':''}>${esc(s.name)}</option>`).join('')}</select>`:`<input type="hidden" id="rs" value="${esc(rd.shopId)}">`}
+  </div>
+  <div class="card"><h3>Υλικά</h3><datalist id="rpl">${[...cat.values()].sort((a,b)=>a.desc.localeCompare(b.desc,'el')).map(c=>`<option value="${esc(c.desc)}">`).join('')}</datalist>
+  ${rd.ings.map((g,i)=>{const c=ingCost(g);return`<div class="rl ing" data-ing="${esc(g.id)}">
+    <div class="rlh"><b>${i+1}.</b><b data-cost>${isFinite(c.cost)?eur(c.cost):'–'}</b></div>
+    <div class="row2" style="grid-template-columns:.8fr 2fr;margin-top:6px"><input data-g="code" value="${esc(g.code)}" placeholder="Κωδικός" ${dis}><input data-g="desc" list="rpl" value="${esc(g.desc)}" placeholder="Υλικό (από τις αγορές σου)" ${dis}></div>
+    <div class="row3" style="margin-top:6px;grid-template-columns:1fr .9fr .9fr"><input data-g="qty" inputmode="decimal" value="${inNum(g.qty,3)}" placeholder="Ποσότητα" ${dis}>
+    <select data-g="unit" ${dis}>${c.units.map(u=>`<option ${u===c.unit?'selected':''}>${esc(u)}</option>`).join('')}</select>
+    <input data-g="yield" inputmode="decimal" value="${inNum(g.yield===''?100:g.yield,1)}" placeholder="Απόδ. %" title="Απόδοση %" ${dis}></div>
+    <div class="d" style="margin-top:4px" data-info>${c.src?`Τελευταία αγορά: ${eur(c.price)} / ${esc(c.base)} · ${esc(supName(c.src.supId))} · ${dmy(c.src.date)} · απόδοση ${inNum(g.yield===''?100:g.yield,1)}%`:(g.desc?'Δεν βρέθηκε σε αγορές — βάλε τιμή χειροκίνητα:':'')}</div>
+    ${!c.src&&g.desc?`<div class="row2" style="grid-template-columns:1fr auto;margin-top:4px"><input data-g="manual" inputmode="decimal" value="${inNum(g.manual,4)}" placeholder="Τιμή €" ${dis}><select data-g="base" ${dis}>${['κιλ','λτ','τεμ'].map(u=>`<option ${u===(g.base||'κιλ')?'selected':''}>${u}</option>`).join('')}</select></div>`:''}
+    ${ro?'':`<button class="btn danger" data-rm="${esc(g.id)}" style="margin-top:8px;padding:8px">Αφαίρεση υλικού</button>`}
+  </div>`}).join('')}
+  ${ro?'':'<button class="btn sec" id="ring">➕ Υλικό</button>'}
+  <div class="d" style="margin-top:8px">Απόδοση % = πόσο από το υλικό μένει τελικά (π.χ. καθαρισμένες πατάτες 80%, ψητό κρέας 65%).</div></div>
+  <div class="card"><h3>Τιμολόγηση</h3>
+  <div class="row3"><div><label>Στόχος food cost %</label><input id="rf" inputmode="decimal" value="${inNum(rd.targetFc,1)}" ${dis}></div><div><label>ΦΠΑ %</label><input id="rv" inputmode="decimal" value="${inNum(rd.vat,1)}" ${dis}></div><div><label>Τιμή καταλόγου €</label><input id="rm" inputmode="decimal" value="${rd.menuPrice>0?inNum(rd.menuPrice,2):''}" placeholder="με ΦΠΑ" ${dis}></div></div>
+  <div id="rres"></div></div>
+  <div class="card"><label>Εκτέλεση / σημειώσεις</label><textarea id="rnt" rows="4" style="width:100%;font:inherit;font-size:16px;padding:10px;border:1px solid var(--line);border-radius:10px" ${dis}>${esc(rd.notes)}</textarea></div>
+  ${ro?'':`<button class="btn" id="rsave">${isNew?'✓ Αποθήκευση συνταγής':'Αποθήκευση'}</button>${isNew?'':'<button class="btn sec" id="rdup">⧉ Αντίγραφο</button><button class="btn danger" id="rdel">Διαγραφή συνταγής</button>'}`}`;
+  V().innerHTML=h;
+  const results=()=>{
+    const c=recipeCalc(rd),rt=fcRate(c.actual,c.fc);
+    V().querySelectorAll('.ing').forEach((el,i)=>{const l=c.lines[i];if(l)el.querySelector('[data-cost]').textContent=isFinite(l.cost)?eur(l.cost):'–'});
+    $('#rres').innerHTML=`<div class="kpis" style="margin-top:12px">
+      ${kpi('Κόστος συνταγής',eur(c.total),c.missing?`<span class="txt-mid">⚠️ ${c.missing} υλικά χωρίς τιμή</span>`:'')}
+      ${kpi('Τιμή αγοράς / μερίδα',eur(c.pp),num(rd.portions,2)+' μερίδες')}
+      ${kpi('Προτεινόμενη τιμή',`<span class="txt-good">${eur(c.sugg)}</span>`,`με ΦΠΑ · food cost ${num(c.fc*100,1)}%`)}
+      ${rd.menuPrice>0?kpi('Food cost καταλόγου',`<span class="txt-${rt}">${pct(c.actual)}</span>`,`κέρδος μερίδας ${eur(rd.menuPrice/(1+c.vat)-c.pp)}`):kpi('Food cost καταλόγου','–','βάλε τιμή καταλόγου')}
+    </div>
+    <div class="d" style="margin-top:8px">Σενάρια: ${c.alt.map(([f,p])=>`food cost ${num(f*100,0)}% → <b>${eur(p)}</b>`).join(' · ')}</div>`;
+  };
+  results();
+  $('#rbk').onclick=()=>{rd=null;setTab('more','recipes')};
+  if(ro)return;
+  V().querySelectorAll('input,select,textarea').forEach(el=>el.addEventListener('input',()=>{pullRecipe();results()}));
+  V().querySelectorAll('.ing [data-g="desc"],.ing [data-g="code"],.ing [data-g="unit"],.ing [data-g="base"]').forEach(el=>el.addEventListener('change',()=>{
+    pullRecipe();
+    const x=rd.ings.find(i=>i.id===el.closest('.ing').dataset.ing);
+    if(el.dataset.g==='desc'||el.dataset.g==='code'){const e=findPurchase(el.dataset.g==='code'?x.code:'',x.desc);if(e){if(!x.code&&e.code)x.code=e.code;if(el.dataset.g==='code')x.desc=e.desc;const b=baseUnit(e.unit);if(!ingUnits(b).includes(x.unit))x.unit=ingUnits(b)[0]}}
+    const y=window.scrollY;rRecipe();window.scrollTo(0,y);
+  }));
+  V().querySelectorAll('[data-rm]').forEach(b=>b.onclick=()=>{pullRecipe();rd.ings=rd.ings.filter(i=>i.id!==b.dataset.rm);const y=window.scrollY;rRecipe();window.scrollTo(0,y)});
+  $('#ring').onclick=()=>{pullRecipe();rd.ings.push({id:uid(),code:'',desc:'',qty:'',unit:'',yield:100,manual:''});const y=window.scrollY;rRecipe();window.scrollTo(0,y);const l=[...V().querySelectorAll('.ing [data-g="desc"]')].pop();l&&l.focus()};
+  $('#rsave').onclick=()=>{
+    pullRecipe();
+    if(!rd.name){toast('Γράψε όνομα πιάτου');window.scrollTo(0,0);return}
+    const ings=rd.ings.filter(g=>g.desc||g.code).map(g=>{const c=ingCost(g);return{...g,unit:c.unit,yield:g.yield===''?100:g.yield}});
+    const rec={name:rd.name,shopId:rd.shopId||null,cat:rd.cat,portions:rd.portions,ings,targetFc:rd.targetFc,vat:rd.vat,menuPrice:rd.menuPrice,notes:rd.notes};
+    if(recipeEdit){const r=S.recipes.find(x=>x.id===recipeEdit);Object.assign(r,rec);touch(r)}else add('recipes',{id:uid(),...rec});
+    save();rd=null;setTab('more','recipes');toast('Η συνταγή αποθηκεύτηκε ✓');
+  };
+  const dup=$('#rdup');if(dup)dup.onclick=()=>{pullRecipe();recipeEdit=null;rd.name=rd.name+' (αντίγραφο)';rd.ings=rd.ings.map(g=>({...g,id:uid()}));rRecipe();toast('Αντίγραφο — άλλαξέ το και πάτα Αποθήκευση')};
+  const dl=$('#rdel');if(dl)twoTap(dl,'Πάτα ξανά για διαγραφή',()=>{del('recipes',S.recipes.find(x=>x.id===recipeEdit));save();rd=null;setTab('more','recipes');toast('Διαγράφηκε')});
+}
+
+/* ================= Ξενοδοχείο: πρωινό & αυτοπαραδόσεις ================= */
+const hotels=()=>shops().filter(s=>s.type==='hotel');
+let bfShop='',trShop='',bfDate=today(),trForm={date:today(),item:'',qty:''};
+function hotelPick(name,cur){const hs=hotels();return hs.length>1?`<div class="card">${seg(name,hs.map(s=>s.id),cur,hs.map(s=>s.name))}</div>`:''}
+function rBf(){
+  const hs=hotels();if(!hs.length)return setTab('more');
+  if(!hs.some(h=>h.id===bfShop))bfShop=hs[0].id;
+  header('🍳 Πρωινός μπουφές',periodLabel());
+  const s=stats(bfShop),st=s.st;
+  const rows=live(S.bfast).filter(b=>b.shopId===bfShop&&inRange(b.date)).sort((a,b)=>a.date<b.date?1:-1);
+  const cur=live(S.bfast).find(b=>b.shopId===bfShop&&b.date===bfDate);
+  const fill=st.bfBudget>0?Math.min(100,s.ppSpent/st.bfBudget*100):0;
+  V().innerHTML=backBtn()+hotelPick('bfs',bfShop)+`<div class="card"><div class="ch"><h2>${esc(st.name)}</h2>${st.bfBudget>0?`<span class="badge ${s.bfRating}">${RATE[s.bfRating]||'—'}</span>`:''}</div>
+  ${s.ppCats.length?'':'<div class="warn">Διάλεξε ποιες κατηγορίες αγορών είναι το πρωινό: Άλλα → Μαγαζιά → '+esc(st.name)+'.</div>'}
+  <div class="kpis">
+    ${kpi('Άτομα στην περίοδο',num(s.guests,0),s.bfDays?`${s.bfDays} ημέρες · ΜΟ ${num(s.guests/s.bfDays,0)}/ημέρα`:(st.guests?'από τις ρυθμίσεις':''))}
+    ${kpi('Αγορές πρωινού',eur(s.ppSpent),esc(s.ppCats.map(catName).join(', '))+(st.stockBuf?' · μείον απόθεμα':''))}
+    ${kpi('Κόστος ανά άτομο',isFinite(s.pp)?`<span class="txt-${s.ppRating}">${eur(s.pp)}</span>`:'–',st.ppTarget>0?'στόχος '+eur(st.ppTarget):'')}
+    ${kpi('Μπάτζετ πρωινού',st.bfBudget>0?eur(st.bfBudget):'–',st.bfBudget>0?pct(s.ppSpent/st.bfBudget)+' χρησιμοποιήθηκε':'ορίζεται στο μαγαζί')}
+  </div>
+  ${st.bfBudget>0?`<div class="bar" style="margin-top:10px"><i class="${s.bfRating}" style="width:${fill}%"></i><span class="mk" style="left:70%"></span></div>`:''}</div>
+  <div class="card"><h3>Άτομα ανά ημέρα</h3>
+  <div class="row2"><div><label>Ημερομηνία</label><input type="date" id="bd" value="${bfDate}"></div><div><label>Άτομα πρωινού</label><input id="bg" inputmode="numeric" value="${cur?cur.guests:''}" placeholder="π.χ. 85"></div></div>
+  <button class="btn" id="bsave">${cur?'Ενημέρωση':'Αποθήκευση'}</button>${cur?'<button class="btn danger" id="bdel">Διαγραφή ημέρας</button>':''}</div>
+  ${rows.length?`<div class="card"><table><thead><tr><th>Ημέρα</th><th class="n">Άτομα</th></tr></thead><tbody>${rows.map(b=>`<tr class="click ${b.date===bfDate?'sel':''}" data-bd="${b.date}"><td>${dayName(b.date)} ${dmy(b.date)}</td><td class="n">${num(b.guests,0)}</td></tr>`).join('')}</tbody></table></div>`:''}`;
+  bindBack();onSeg(V(),'bfs',v=>{bfShop=v;rBf()});
+  $('#bd').onchange=e=>{bfDate=e.target.value||today();rBf()};
+  $('#bsave').onclick=()=>{
+    const n=Math.round(parseNum($('#bg').value));if(!(n>=0)){toast('Βάλε αριθμό ατόμων');return}
+    const id='b_'+bfShop+'_'+bfDate;let r=S.bfast.find(x=>x.id===id);
+    if(r){r.guests=n;r.del=0;touch(r)}else add('bfast',{id,shopId:bfShop,date:bfDate,guests:n});
+    save();rBf();toast('Αποθηκεύτηκε ✓');
+  };
+  const bdl=$('#bdel');if(bdl)twoTap(bdl,'Πάτα ξανά',()=>{del('bfast',cur);save();rBf();toast('Διαγράφηκε')});
+  V().querySelectorAll('[data-bd]').forEach(tr=>tr.onclick=()=>{bfDate=tr.dataset.bd;rBf();window.scrollTo(0,0)});
+}
+const net=p=>p/(1+VAT_FOOD/100);
+function rTr(){
+  const hs=hotels();if(!hs.length)return setTab('more');
+  if(!hs.some(h=>h.id===trShop))trShop=hs[0].id;
+  header('🛎️ Αυτοπαραδόσεις',periodLabel());
+  const st=getShop(trShop),admin=isAdmin();
+  const menu=live(S.menu).filter(m=>m.shopId===trShop).sort((a,b)=>(a.code||'').localeCompare(b.code||'','el',{numeric:true})||byName(a,b));
+  const rows=live(S.transfers).filter(x=>x.shopId===trShop&&inRange(x.date)).sort((a,b)=>a.date<b.date?1:a.date>b.date?-1:0);
+  const gross=rows.reduce((a,x)=>a+x.qty*x.price,0);
+  const dayTot={};rows.forEach(x=>dayTot[x.date]=(dayTot[x.date]||0)+net(x.qty*x.price));
+  let h=backBtn()+hotelPick('trs',trShop);
+  if(session&&missingTables.has('transfers'))h+=`<div class="warn">Για να συγχρονίζονται, τρέξε στο Supabase το <b>supabase_vima8.sql</b>.</div>`;
+  h+=`<div class="card"><div class="ch"><h2>${esc(st.name)}</h2></div><div class="kpis">
+    ${kpi('Καθαρή αξία',eur(net(gross)),`χωρίς ΦΠΑ ${VAT_FOOD}%`+(st.trRevenue?' · μετράει στα έσοδα':''))}
+    ${kpi('Με ΦΠΑ',eur(gross),`${rows.length} γραμμές`)}</div></div>
+  <div class="card"><h3>Νέα αυτοπαράδοση</h3>
+  ${menu.length?`<div class="row2"><div><label>Ημερομηνία</label><input type="date" id="td" value="${trForm.date}"></div><div><label>Ποσότητα</label><input id="tq" inputmode="decimal" value="${esc(trForm.qty)}" placeholder="1"></div></div>
+  <label>Πιάτο</label><select id="ti"><option value="">— Διάλεξε —</option>${menu.map(m=>`<option value="${esc(m.id)}" ${m.id===trForm.item?'selected':''}>${m.code?esc(m.code)+' · ':''}${esc(m.name)} — ${eur(m.price)}</option>`).join('')}</select>
+  <div class="total" id="tval"></div><button class="btn" id="tadd">Προσθήκη</button>`
+  :`<div class="d">${admin?'Πρώτα φτιάξε τον κατάλογο πιάτων πιο κάτω.':'Ο διαχειριστής δεν έχει φτιάξει ακόμα κατάλογο πιάτων.'}</div>`}</div>`;
+  let cur='',open=false;
+  rows.forEach(x=>{
+    if(x.date!==cur){if(open)h+='</div>';cur=x.date;h+=`<div class="dayh"><span>${dayName(x.date)} ${dmy(x.date)}</span><span>${eur(dayTot[x.date])} καθαρά</span></div><div class="card" style="padding:4px 12px">`;open=true}
+    h+=`<div class="item" data-tr="${esc(x.id)}"><div><div>${esc(x.name)}</div><div class="d">${num(x.qty,2)} × ${eur(x.price)} με ΦΠΑ</div></div><b>${eur(net(x.qty*x.price))}</b></div>`;
+  });
+  if(open)h+='</div>';
+  h+=`<div class="card"><h3>Κατάλογος πιάτων ${admin?'':'🔒'}</h3>
+  ${menu.length?menu.map(m=>`<div class="item" data-mi="${esc(m.id)}"><div><div>${m.code?`<span class="d">${esc(m.code)} · </span>`:''}${esc(m.name)}</div><div class="d">καθαρή ${eur(net(m.price))}</div></div><b>${eur(m.price)}</b></div>`).join(''):'<div class="d">Κανένα πιάτο ακόμα.</div>'}
+  ${admin?`<div class="row2" style="grid-template-columns:.8fr 2fr;margin-top:10px"><input id="mc" placeholder="Κωδικός"><input id="mn" placeholder="Όνομα πιάτου"></div>
+  <div class="row2" style="grid-template-columns:1fr auto;margin-top:6px"><input id="mp" inputmode="decimal" placeholder="Τιμή με ΦΠΑ €"><button class="btn sec" id="madd" style="margin:0;width:auto;padding:0 16px">➕</button></div>
+  <div class="d" style="margin-top:6px">Η τιμή μπαίνει με ΦΠΑ ${VAT_FOOD}%· η εφαρμογή βγάζει μόνη της την καθαρή.</div>`:''}</div>`;
+  V().innerHTML=h;bindBack();onSeg(V(),'trs',v=>{trShop=v;rTr()});
+  const tv=()=>{const m=menu.find(x=>x.id=== ($('#ti')||{}).value),q=parseNum(($('#tq')||{}).value);const el=$('#tval');if(el)el.innerHTML=m&&q>0?`Καθαρή αξία: <b>${eur(net(m.price*q))}</b>`:''};
+  if($('#ti')){
+    $('#td').onchange=e=>trForm.date=e.target.value||today();
+    $('#ti').onchange=e=>{trForm.item=e.target.value;tv()};$('#tq').oninput=e=>{trForm.qty=e.target.value;tv()};tv();
+    $('#tadd').onclick=()=>{
+      const m=menu.find(x=>x.id===$('#ti').value),q=parseNum($('#tq').value);
+      if(!m){toast('Διάλεξε πιάτο');return}if(!(q>0)){toast('Βάλε ποσότητα');return}
+      add('transfers',{id:uid(),shopId:trShop,date:$('#td').value||today(),itemId:m.id,name:(m.code?m.code+' · ':'')+m.name,qty:q,price:m.price});
+      trForm.qty='';save();rTr();toast('Προστέθηκε ✓');
+    };
+  }
+  V().querySelectorAll('[data-tr]').forEach(el=>el.onclick=()=>{
+    const x=S.transfers.find(r=>r.id===el.dataset.tr);
+    openSheet(`<h2>${esc(x.name)}</h2><div class="d">${dmy(x.date)} · ${eur(x.price)} με ΦΠΑ</div><label>Ποσότητα</label><input id="eq2" inputmode="decimal" value="${inNum(x.qty,2)}">
+    <button class="btn" id="es2">Αποθήκευση</button><button class="btn danger" id="ed2">Διαγραφή</button><button class="btn sec" id="ec2">Άκυρο</button>`,root=>{
+      root.querySelector('#ec2').onclick=closeSheet;
+      root.querySelector('#es2').onclick=()=>{const q=parseNum(root.querySelector('#eq2').value);if(!(q>0)){toast('Βάλε ποσότητα');return}x.qty=q;touch(x);save();closeSheet();rTr()};
+      twoTap(root.querySelector('#ed2'),'Πάτα ξανά',()=>{del('transfers',x);save();closeSheet();rTr();toast('Διαγράφηκε')});
+    });
+  });
+  if(!admin)return;
+  $('#madd').onclick=()=>{
+    const n=$('#mn').value.trim(),p=parseNum($('#mp').value);
+    if(!n){toast('Γράψε όνομα πιάτου');return}if(!(p>=0)){toast('Βάλε τιμή');return}
+    add('menu',{id:uid(),shopId:trShop,code:$('#mc').value.trim(),name:n,price:p});save();rTr();toast('Προστέθηκε στον κατάλογο ✓');
+  };
+  V().querySelectorAll('[data-mi]').forEach(el=>el.onclick=()=>{
+    const m=S.menu.find(x=>x.id===el.dataset.mi);
+    openSheet(`<h2>Πιάτο καταλόγου</h2><div class="row2" style="grid-template-columns:.8fr 2fr"><div><label>Κωδικός</label><input id="emc" value="${esc(m.code)}"></div><div><label>Όνομα</label><input id="emn" value="${esc(m.name)}"></div></div>
+    <label>Τιμή με ΦΠΑ €</label><input id="emp" inputmode="decimal" value="${inNum(m.price,2)}">
+    <button class="btn" id="ems">Αποθήκευση</button><button class="btn danger" id="emd">Διαγραφή</button><button class="btn sec" id="emx">Άκυρο</button>`,root=>{
+      const g=s=>root.querySelector(s);g('#emx').onclick=closeSheet;
+      g('#ems').onclick=()=>{const n=g('#emn').value.trim(),p=parseNum(g('#emp').value);if(!n||!(p>=0)){toast('Έλεγξε όνομα και τιμή');return}Object.assign(m,{code:g('#emc').value.trim(),name:n,price:p});touch(m);save();closeSheet();rTr();toast('Αποθηκεύτηκε ✓')};
+      twoTap(g('#emd'),'Πάτα ξανά',()=>{del('menu',m);save();closeSheet();rTr();toast('Διαγράφηκε')});
+    });
+  });
 }
 
 /* ================= οδηγός (συννεφάκια) ================= */
