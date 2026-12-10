@@ -125,7 +125,7 @@ a{color:var(--pri)}
 const SUPABASE_URL='https://ompjpwgijhstfoafojzq.supabase.co';
 const SUPABASE_KEY='sb_publishable_9g8o0tVWIRRKCHgHSKxwuQ_NscqW_-X';
 const DB_NAME='kitchen-cost',LS_KEY='kitchen_cost_v3';
-const APP_VERSION='1.4.1';
+const APP_VERSION='1.6.0';
 const VAPID_PUBLIC='BAvdVjdFzk-dQThPmZFaRb8leoo6_107lx68LiVk1hwlLW9fkPzCxikVhR5JZbQ5rA3ZMQjDBtsLp7YHKlnRrSg';
 const VAT_FOOD=13;
 const PUNITS=[['κιλ','Κιλά'],['γρ','Γραμμάρια'],['λτ','Λίτρα'],['τεμ','Τεμάχια'],['κιβ','Κιβώτιο']];
@@ -353,6 +353,7 @@ async function afterLogin(){
   let ws=wss.find(w=>w.id===S.ws)||wss[0];
   if(!ws){
     const r=await sb.from('workspaces').insert({name:'Η κουζίνα μου'}).select('id,name').single();
+    S.askKey=true;
     if(r.error)throw r.error;ws=r.data;
   }
   S.ws=ws.id;S.wsName=ws.name;
@@ -643,7 +644,8 @@ function shrink(file,max=1800){
     img.src=url;
   });
 }
-async function fnError(error){try{const j=await error.context.json();return j.error||error.message}catch(e){return error.message||String(error)}}
+let fnCode='';
+async function fnError(error){fnCode='';try{const j=await error.context.json();fnCode=j.code||'';return j.error||error.message}catch(e){return error.message||String(error)}}
 let readRun=0;
 async function readInvoice(file){
   const run=++readRun,t0=Date.now();
@@ -652,11 +654,11 @@ async function readInvoice(file){
   });
   $('#sheet').onclick=null;
   const tick=setInterval(()=>{const el=$('#rdt');if(!el||run!==readRun){clearInterval(tick);return}const s=Math.round((Date.now()-t0)/1000);
-    el.textContent=s<30?'Συνήθως παίρνει 10–30 δευτερόλεπτα.':`${s}″ — το Gemini έχει φόρτο, ξαναδοκιμάζω…`},1000);
+    el.textContent=s<30?'Συνήθως παίρνει 10–30 δευτερόλεπτα.':`${s}″ — ο πάροχος AI έχει φόρτο, ξαναδοκιμάζω…`},1000);
   try{
     const image=await shrink(file);
-    const timeout=new Promise((_,rej)=>setTimeout(()=>rej(new Error('Άργησε πάνω από 75 δευτερόλεπτα — το Gemini μάλλον έχει φόρτο. Δοκίμασε ξανά σε 1–2 λεπτά.')),75000));
-    const{data,error}=await Promise.race([sb.functions.invoke('read-invoice',{body:{image,mime:'image/jpeg',suppliers:sups().map(s=>s.name)}}),timeout]);
+    const timeout=new Promise((_,rej)=>setTimeout(()=>rej(new Error('Άργησε πάνω από 75 δευτερόλεπτα — ο πάροχος AI μάλλον έχει φόρτο. Δοκίμασε ξανά σε 1–2 λεπτά.')),75000));
+    const{data,error}=await Promise.race([sb.functions.invoke('read-invoice',{body:{ws:S.ws,image,mime:'image/jpeg',suppliers:sups().map(s=>s.name)}}),timeout]);
     clearInterval(tick);
     if(run!==readRun)return;
     if(error)throw new Error(await fnError(error));
@@ -666,6 +668,12 @@ async function readInvoice(file){
   }catch(e){
     clearInterval(tick);
     if(run!==readRun)return;
+    if(fnCode==='nokey'){fnCode='';
+      openSheet(`<h2>🔑 Λείπει κλειδί AI</h2><p class="d">Για να διαβάζονται τιμολόγια από φωτογραφία, η ομάδα σου χρειάζεται <b>δικό της κλειδί AI</b> — δωρεάν Gemini, ή Claude / OpenAI με χρέωση.</p>
+      ${isAdmin()?'<button class="btn" id="gk">🔑 Βάλε το κλειδί τώρα</button>':'<p class="d">Ζήτα από τον διαχειριστή της ομάδας να το βάλει στο <b>Άλλα → Λογαριασμός & ομάδα</b>. Μέχρι τότε, πέρασε το τιμολόγιο με το χέρι.</p>'}
+      <button class="btn sec" id="rclose">Κλείσιμο</button>`,root=>{root.querySelector('#rclose').onclick=closeSheet;const g=root.querySelector('#gk');if(g)g.onclick=()=>{closeSheet();openKeySheet()}});
+      return;
+    }
     openSheet(`<h2>Δεν διαβάστηκε το τιμολόγιο</h2><p>${esc(e.message)}</p><button class="btn" id="rtry">📸 Δοκίμασε ξανά</button><button class="btn sec" id="rclose">Κλείσιμο</button>`,root=>{
       root.querySelector('#rclose').onclick=closeSheet;
       root.querySelector('#rtry').onclick=()=>{closeSheet();$('#afile')&&$('#afile').click()};
@@ -842,6 +850,7 @@ async function rAcct(){
       session=r.data.session;login={email:'',mode:'in'};
       try{await afterLogin();toast(up?'Ο λογαριασμός φτιάχτηκε ✓':'Συνδέθηκες ✓')}catch(e){toast('Συνδέθηκες, αλλά ο συγχρονισμός απέτυχε')}
       setTab('more','acct');
+      if(S.askKey&&isAdmin()){const r=await fetchHint();if(r.info)S.askKey=false;else if(!r.missing)openKeySheet(true)}
     };
     return;
   }
@@ -850,9 +859,11 @@ async function rAcct(){
   <div class="d" style="margin-top:4px">${syncState==='error'?'⚠️ Σφάλμα: '+esc(syncErr):S.lastSync?'Τελευταίος συγχρονισμός: '+new Date(S.lastSync).toLocaleString('el-GR'):'Δεν έχει γίνει ακόμα συγχρονισμός'}${n?` · ${n} αλλαγές σε αναμονή`:''}</div>
   <button class="btn sec" id="snow">🔄 Συγχρονισμός τώρα</button></div>
   <div class="card" id="team"><h3>Ομάδα</h3><div class="d">Φόρτωση…</div></div>
+  <div class="card" id="gkey"><h3>📸 Κλειδί AI</h3><div class="d">Φόρτωση…</div></div>
   <div class="card"><button class="btn sec" id="lout">Αποσύνδεση</button>
   <div class="d" style="margin-top:8px">Τα δεδομένα μένουν και στη συσκευή και στο cloud.</div></div>`;
   bindBack();
+  loadKeyCard();
   $('#snow').onclick=async()=>{await sync();rAcct();toast(syncState==='ok'?'Συγχρονίστηκε ✓':'Ο συγχρονισμός απέτυχε')};
   $('#lout').onclick=async()=>{await sync();await sb.auth.signOut();session=null;setTab('more','acct');toast('Αποσυνδέθηκες')};
   try{
@@ -1429,6 +1440,76 @@ function rTr(){
       g('#ems').onclick=()=>{const n=g('#emn').value.trim(),p=parseNum(g('#emp').value);if(!n||!(p>=0)){toast('Έλεγξε όνομα και τιμή');return}Object.assign(m,{code:g('#emc').value.trim(),name:n,price:p});touch(m);save();closeSheet();rTr();toast('Αποθηκεύτηκε ✓')};
       twoTap(g('#emd'),'Πάτα ξανά',()=>{del('menu',m);save();closeSheet();rTr();toast('Διαγράφηκε')});
     });
+  });
+}
+
+/* ================= Κλειδί AI ανά ομάδα (Gemini / Claude / OpenAI) ================= */
+const AI={
+  gemini:{name:'Gemini (Google)',short:'Gemini',free:true,ph:'AIza…',
+    help:`<li>Άνοιξε το <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener"><b>aistudio.google.com/apikey</b></a> και συνδέσου με τον λογαριασμό σου Google.</li><li>Πάτα <b>Create API key</b>.</li><li>Αντέγραψε το κλειδί και επικόλλησέ το εδώ.</li>`,
+    note:'<b>Δωρεάν.</b> Τα όρια είναι μόνο της δικής σου ομάδας. Στο δωρεάν πακέτο η Google μπορεί να χρησιμοποιεί τις φωτογραφίες για να βελτιώνει τις υπηρεσίες της· τις ώρες αιχμής μπορεί να έχει φόρτο.'},
+  anthropic:{name:'Claude (Anthropic)',short:'Claude',free:false,ph:'sk-ant-…',
+    help:`<li>Άνοιξε το <a href="https://console.anthropic.com/settings/keys" target="_blank" rel="noopener"><b>console.anthropic.com</b></a> και φτιάξε λογαριασμό.</li><li>Στο <b>Billing</b> βάλε κάρτα και αγόρασε λίγα credits (π.χ. 5 $).</li><li>Στο <b>API keys</b> πάτα <b>Create Key</b>, αντέγραψέ το και επικόλλησέ το εδώ.</li>`,
+    note:'<b>Με χρέωση</b>, λίγα λεπτά του ευρώ ανά τιμολόγιο. Πολύ ακριβής ανάγνωση και δεν χρησιμοποιεί τις φωτογραφίες σου για εκπαίδευση.'},
+  openai:{name:'OpenAI (ChatGPT)',short:'OpenAI',free:false,ph:'sk-…',
+    help:`<li>Άνοιξε το <a href="https://platform.openai.com/api-keys" target="_blank" rel="noopener"><b>platform.openai.com/api-keys</b></a> και συνδέσου.</li><li>Στο <b>Billing</b> βάλε κάρτα και λίγα credits.</li><li>Πάτα <b>Create new secret key</b>, αντέγραψέ το και επικόλλησέ το εδώ.</li>`,
+    note:'<b>Με χρέωση</b>, λίγα λεπτά του ευρώ ανά τιμολόγιο. Η συνδρομή ChatGPT Plus <b>δεν</b> περιλαμβάνει κλειδί API — είναι ξεχωριστό.'}
+};
+let keyInfo=null;
+async function fetchHint(){
+  try{
+    let r=await sb.rpc('ai_key_info',{ws:S.ws});
+    if(r.error&&(isMissing(r.error)||/ai_key_info/.test(r.error.message||''))){
+      const g=await sb.rpc('gemini_key_hint',{ws:S.ws});
+      if(g.error)return{missing:true};
+      keyInfo=g.data?{provider:'gemini',hint:g.data}:null;return{info:keyInfo,old:true};
+    }
+    if(r.error)return{offline:true};
+    keyInfo=r.data||null;return{info:keyInfo,hint:keyInfo&&keyInfo.hint};
+  }catch(e){return{offline:true}}
+}
+async function loadKeyCard(){
+  const el=$('#gkey');if(!el)return;
+  const r=await fetchHint();if(!$('#gkey'))return;
+  if(r.missing){el.innerHTML=`<h3>📸 Κλειδί AI</h3><div class="d">Ο διαχειριστής της εφαρμογής πρέπει να τρέξει το <b>supabase_vima10.sql</b> και το <b>supabase_vima11.sql</b>.</div>`;return}
+  if(r.offline){el.innerHTML=`<h3>📸 Κλειδί AI</h3><div class="d">Χρειάζεται internet.</div>`;return}
+  const i=r.info,P=i&&AI[i.provider];
+  el.innerHTML=`<h3>📸 Κλειδί AI για τα τιμολόγια</h3>
+  <div style="font-size:16px">${i?`✅ ${esc(P?P.name:i.provider)} · κλειδί …${esc(i.hint)}`:'❌ Η ομάδα δεν έχει κλειδί — η φωτογραφία τιμολογίου δεν δουλεύει'}</div>
+  ${isAdmin()?`<button class="btn ${i?'sec':''}" id="gkset">${i?'Αλλαγή κλειδιού / παρόχου':'🔑 Βάλε κλειδί'}</button>${i?'<button class="btn danger" id="gkdel">Αφαίρεση κλειδιού</button>':''}`
+   :'<div class="d" style="margin-top:6px">Το κλειδί το βάζει ο διαχειριστής της ομάδας.</div>'}`;
+  const s=$('#gkset');if(s)s.onclick=()=>openKeySheet();
+  const d=$('#gkdel');if(d)twoTap(d,'Πάτα ξανά',async()=>{let r=await sb.rpc('set_ai_key',{ws:S.ws,provider:'gemini',k:''});if(r.error)r=await sb.rpc('set_gemini_key',{ws:S.ws,k:''});toast(r.error?'Απέτυχε':'Αφαιρέθηκε');loadKeyCard()});
+}
+function openKeySheet(first=false,prov){
+  prov=prov||(keyInfo&&keyInfo.provider)||'gemini';
+  const P=AI[prov];
+  openSheet(`<h2>🔑 Κλειδί AI της ομάδας</h2>
+  <p class="d">${first?'Καλώς ήρθες! Για να διαβάζει η εφαρμογή τιμολόγια από φωτογραφία, διάλεξε πάροχο AI και βάλε το δικό σου κλειδί:':'Διάλεξε πάροχο για την ανάγνωση τιμολογίων:'}</p>
+  ${Object.entries(AI).map(([k,a])=>`<div class="opt ${k===prov?'on':''}" data-prov="${k}" style="padding:10px"><div><b>${a.name}</b><div class="d">${a.free?'Δωρεάν':'Με χρέωση · πιο σταθερό'}</div></div></div>`).join('')}
+  <ol class="d" style="padding-left:18px;margin:12px 0 6px;line-height:1.6">${P.help}</ol>
+  <div class="d">${P.note}</div>
+  <label>Κλειδί ${P.short}</label>
+  <div class="row2" style="grid-template-columns:1fr auto"><input id="gkin" type="password" autocomplete="off" spellcheck="false" placeholder="${P.ph}"><button class="btn sec" id="gkeye" type="button" style="margin:0;width:auto;padding:0 14px">👁</button></div>
+  <div class="hint" id="gkmsg"></div>
+  <button class="btn" id="gksave">✓ Έλεγχος & αποθήκευση</button><button class="btn sec" id="gklater">${first?'Αργότερα':'Άκυρο'}</button>
+  <div class="d" style="margin-top:8px">Το κλειδί αποθηκεύεται κρυφά: δεν το βλέπει κανένα μέλος της ομάδας, ούτε εσύ ξανά μέσα από την εφαρμογή.</div>`,root=>{
+    const g=s=>root.querySelector(s),msg=t=>g('#gkmsg').textContent=t;
+    root.querySelectorAll('[data-prov]').forEach(o=>o.onclick=()=>openKeySheet(first,o.dataset.prov));
+    g('#gkeye').onclick=()=>{const i=g('#gkin');i.type=i.type==='password'?'text':'password'};
+    g('#gklater').onclick=()=>{S.askKey=false;saveNow();closeSheet()};
+    g('#gksave').onclick=async()=>{
+      const k=g('#gkin').value.trim();if(k.length<20){msg('Επικόλλησε ολόκληρο το κλειδί');return}
+      if(prov==='gemini'&&/^sk-/.test(k)){msg('Αυτό μοιάζει με κλειδί Claude/OpenAI — διάλεξε τον σωστό πάροχο πάνω');return}
+      if(prov!=='gemini'&&/^AIza/.test(k)){msg('Αυτό μοιάζει με κλειδί Gemini — διάλεξε Gemini πάνω');return}
+      msg('Έλεγχος του κλειδιού…');
+      const{error}=await sb.functions.invoke('read-invoice',{body:{action:'check',provider:prov,key:k}});
+      if(error){msg(await fnError(error));return}
+      let r=await sb.rpc('set_ai_key',{ws:S.ws,provider:prov,k});
+      if(r.error&&prov==='gemini'&&(isMissing(r.error)||/set_ai_key/.test(r.error.message||'')))r=await sb.rpc('set_gemini_key',{ws:S.ws,k});
+      if(r.error){msg(isMissing(r.error)||/set_ai_key|gemini/.test(r.error.message||'')?'Πρέπει πρώτα να τρέξουν τα supabase_vima10.sql και supabase_vima11.sql':'Σφάλμα: '+r.error.message);return}
+      S.askKey=false;saveNow();closeSheet();toast(`Το κλειδί ${P.short} αποθηκεύτηκε ✓ — δοκίμασε μια φωτογραφία`);loadKeyCard();
+    };
   });
 }
 
